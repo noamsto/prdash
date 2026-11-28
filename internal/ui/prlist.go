@@ -63,13 +63,14 @@ type Model struct {
 	rowGen            int                  // bumped whenever the shown set/content changes (applyFilter), invalidating rowText
 	listColHeader     string               // sticky column-label row above the board; "" hides it (empty/non-PR views)
 	vp                viewport.Model
-	cursor            int  // indexes the section's shown set
-	cursorLine        int  // display-line offset of the cursor row (headers shift it)
-	cursorRows        int  // display height of the cursor row
-	cursorTop         int  // topmost line to keep visible for the cursor (its group header, if any)
-	cursorHomed       bool // the opening jump to Mine has been spent
-	cursorPinnedTop   bool // a launch or filter/tab switch is awaiting its live replace; the cursor stays on the top row until it lands
-	previewOffset     int  // alt+j/k scroll position within the side preview
+	cursor            int    // indexes the section's shown set
+	cursorLine        int    // display-line offset of the cursor row (headers shift it)
+	cursorRows        int    // display height of the cursor row
+	cursorTop         int    // topmost line to keep visible for the cursor (its group header, if any)
+	hdrRepo           string // repo whose group header the cursor is on; "" when on a PR row
+	cursorHomed       bool   // the opening jump to Mine has been spent
+	cursorPinnedTop   bool   // a launch or filter/tab switch is awaiting its live replace; the cursor stays on the top row until it lands
+	previewOffset     int    // alt+j/k scroll position within the side preview
 	width             int
 	height            int
 	termW             int // full terminal size; width/height are the inner content box when outerFrame
@@ -843,9 +844,11 @@ func (m *Model) clearSelection() {
 	m.renderList()
 }
 
-// moveCursor clamps the cursor to the shown set and keeps it visible.
+// moveCursor clamps the cursor to the shown set and keeps it visible. Leaving a
+// header row is a row move, so header focus goes with it.
 func (m *Model) moveCursor(delta int) {
 	n := m.section.Len()
+	m.hdrRepo = ""
 	if n == 0 {
 		m.cursor = 0
 		return
@@ -861,6 +864,42 @@ func (m *Model) moveCursor(delta int) {
 		m.previewOffset = 0 // on Runs the reconciler owns the offset: a clamped move keeps the row
 	}
 	m.renderList()
+}
+
+// stepCursor moves the cursor one row, letting it stop on a repo group's header
+// as well as on its rows. A header shares its group's first shown index, so
+// focus — not a new index — says which of the two the cursor is on, and N
+// presses one way retrace exactly with N the other: down from a group's last row
+// stops on the next header, up from a group's first row stops on its own.
+func (m *Model) stepCursor(delta int) {
+	ps, isPR := m.section.(*PRSection)
+	if !isPR || m.mode != "pr" || !ps.repoGrouped() {
+		m.moveCursor(delta)
+		return
+	}
+	switch {
+	case m.hdrRepo != "" && delta > 0: // the header's group's first row
+		m.hdrRepo = ""
+		m.previewOffset = 0
+		m.renderList()
+	case m.hdrRepo != "" && delta < 0:
+		if m.cursor == 0 {
+			return // the board's top header keeps focus: an up key never drops it
+		}
+		m.hdrRepo = ""
+		m.moveCursor(delta)
+	case m.hdrRepo == "" && delta < 0 && ps.isHeaderStart(m.cursor):
+		m.hdrRepo = ps.repoAt(m.cursor)
+		m.previewOffset = 0
+		m.renderList()
+	case m.hdrRepo == "" && delta > 0 && ps.isHeaderStart(m.cursor+1):
+		m.cursor++
+		m.hdrRepo = ps.repoAt(m.cursor)
+		m.previewOffset = 0
+		m.renderList()
+	default:
+		m.moveCursor(delta)
+	}
 }
 
 // rowKey is the set of inputs a cached row string was rendered under. When the
@@ -910,6 +949,14 @@ func (m *Model) renderList() {
 	var b strings.Builder
 	line, prevGroup, prevRepo := 0, "", ""
 	prevStop := false
+	hdrRepo, hdrFocus := m.headerRepo()
+	// hdrRow is the PR row sitting under a focused header: it renders unfocused
+	// while the header line above it wears the highlight. A folded group's stop
+	// needs none of this — that line is the header itself.
+	hdrRow := -1
+	if hdrFocus && !ps.isFoldStop(m.cursor) {
+		hdrRow = m.cursor
+	}
 	launchEmpty := repoGrouped && n > 0 && ps.launchEmpty()
 	if launchEmpty {
 		b.WriteString(renderRepoHeader(ps.launch, stageCounts{}, innerW, false) + "\n")
@@ -933,7 +980,7 @@ func (m *Model) renderList() {
 				headerLine = line
 				prevRepo, prevGroup = repo, ""
 				if !stop { // a stop is its own header line
-					b.WriteString(renderRepoHeader(repo, ps.groupStages(repo), innerW, false) + "\n")
+					b.WriteString(renderRepoHeader(repo, ps.groupStages(repo), innerW, hdrFocus && hdrRepo == repo) + "\n")
 					line++
 				}
 			}
@@ -963,7 +1010,9 @@ func (m *Model) renderList() {
 		}
 		held, tag := m.heldTag(i)
 		commented := isPR && m.openPRBoard() && m.commentedByMe(ps.refAt(i))
-		key := rowKey{gen: m.rowGen, w: innerW, numW: numW, diffW: diffW, tktW: tktW, authorW: authorW, focused: i == m.cursor, selected: m.sel.has(i), flag: flag, held: held, tag: tag, commented: commented, compactDiff: l.CompactDiffstat, initials: l.InitialsAuthor}
+		// Under header focus the row beneath it is not the cursor row: the header
+		// wears the highlight, and PR-only keys are answered with a hint.
+		key := rowKey{gen: m.rowGen, w: innerW, numW: numW, diffW: diffW, tktW: tktW, authorW: authorW, focused: i == m.cursor && i != hdrRow, selected: m.sel.has(i), flag: flag, held: held, tag: tag, commented: commented, compactDiff: l.CompactDiffstat, initials: l.InitialsAuthor}
 		if stop { // uncached: its counts follow the group's rows, which the row key doesn't cover
 			m.rowText[i] = renderRepoHeader(ps.repoAt(i), ps.groupStages(ps.repoAt(i)), innerW, key.focused)
 			m.rowSig[i] = rowKey{}
@@ -983,6 +1032,10 @@ func (m *Model) renderList() {
 			// leads a group, so scrolling up to it doesn't clip the header.
 			m.cursorTop = line
 			if headerLine >= 0 {
+				m.cursorTop = headerLine
+			}
+			if hdrFocus && hdrRepo == ps.repoAt(i) && headerLine >= 0 {
+				m.cursorLine, m.cursorRows = headerLine, 1 // the focused line is the header
 				m.cursorTop = headerLine
 			}
 			if launchEmpty && i == 0 {
@@ -1114,7 +1167,8 @@ func (m *Model) applyFilter() {
 	if m.cursor < 0 {
 		m.cursor = 0
 	}
-	m.rowGen++ // the shown set/order/content changed; invalidate the per-row cache
+	m.hdrRepo = "" // the shown set changed; header focus belongs to no row
+	m.rowGen++     // the shown set/order/content changed; invalidate the per-row cache
 	m.renderList()
 }
 
@@ -3328,11 +3382,11 @@ func (m Model) updateMsg(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.detailSeq++
 			return m, m.debounceDetailCmd()
 		case "down", "j", "ctrl+j":
-			m.moveCursor(1)
+			m.stepCursor(1)
 			m.detailSeq++
 			return m, m.debounceDetailCmd()
 		case "up", "k", "ctrl+k":
-			m.moveCursor(-1)
+			m.stepCursor(-1)
 			m.detailSeq++
 			return m, m.debounceDetailCmd()
 		case "right", "l":
@@ -3374,12 +3428,15 @@ func (m Model) updateMsg(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		default:
 			if a, ok := m.actions[msg.String()]; ok {
-				if repo, stop := m.foldStop(); stop {
+				if repo, hdr := m.headerRepo(); hdr {
 					if msg.String() == "enter" {
-						m.toggleFold()
-						return m, nil
+						if ps, ok := m.section.(*PRSection); ok && ps.isFoldStop(m.cursor) {
+							m.toggleFold() // a folded group is revealed before it is switched to
+							return m, nil
+						}
+						return m, m.switchRepoSession(repo)
 					}
-					return m.stopHint(repo)
+					return m.statusHint(m.headerHint(repo))
 				}
 				if a.Scope == "per-selected" {
 					return m, m.startBulk(a)
@@ -3409,19 +3466,41 @@ func (m Model) prOnly(label, key string) (tea.Model, tea.Cmd) {
 	return m.statusHint(fmt.Sprintf("%s is PR-only (%s)", label, key))
 }
 
-// foldStop reports whether the cursor sits on a folded group's header stop,
-// which has no PR behind it, and that group's repo.
-func (m *Model) foldStop() (repo string, ok bool) {
+// foldStop reports whether the cursor sits on a group header with no PR behind
+// it — a folded group's stop, or an unfolded header the cursor moved onto — and
+// that group's repo. Every PR-only key guards on it.
+func (m *Model) foldStop() (repo string, ok bool) { return m.headerRepo() }
+
+// headerRepo reports the repo whose group header the cursor is on, either a
+// folded group's stop or the first row of an unfolded group while header focus
+// is on it. The focus self-heals: a filter, fold or repaint that leaves the
+// cursor anywhere else drops it.
+func (m *Model) headerRepo() (repo string, ok bool) {
 	ps, isPR := m.section.(*PRSection)
-	if !isPR || m.mode != "pr" || !ps.isFoldStop(m.cursor) {
+	if !isPR || m.mode != "pr" || m.cursor < 0 || m.cursor >= ps.Len() {
 		return "", false
 	}
-	return ps.repoAt(m.cursor), true
+	if ps.isFoldStop(m.cursor) {
+		return ps.repoAt(m.cursor), true
+	}
+	if m.hdrRepo == "" || ps.isFolded(m.hdrRepo) || ps.repoAt(m.cursor) != m.hdrRepo {
+		return "", false
+	}
+	i, found := ps.firstRowIndex(m.hdrRepo)
+	return m.hdrRepo, found && i == m.cursor
 }
 
-// stopHint is the answer to a row key pressed on a fold stop.
+// headerHint is the answer to a PR-only key pressed on a group header.
+func (m Model) headerHint(repo string) string {
+	if ps, ok := m.section.(*PRSection); ok && ps.isFolded(repo) {
+		return "unfold " + repo + " with e first"
+	}
+	return repo + " header: pick a PR first"
+}
+
+// stopHint is the answer to a row key pressed on a group header.
 func (m Model) stopHint(repo string) (tea.Model, tea.Cmd) {
-	return m.statusHint("unfold " + repo + " with e first")
+	return m.statusHint(m.headerHint(repo))
 }
 
 // toggleFold folds or unfolds the cursor's repo group. Folding drops that
@@ -3433,6 +3512,7 @@ func (m *Model) toggleFold() {
 		return
 	}
 	repo := ps.repoAt(m.cursor)
+	m.hdrRepo = "" // the shown set is about to change; focus belongs to no row
 	if repo == ps.launch {
 		return
 	}
@@ -4590,6 +4670,27 @@ func (m Model) statusBar() string {
 		return accentStyle.Render(k) + statusBarStyle.Render(":"+desc)
 	}
 	keep := func(k, desc string) statusCell { return statusCell{hint(k, desc), shedNever} }
+
+	// On a group header the bar carries that row's own keys and nothing that
+	// operates on a PR: no recommended action, no expand, no batch select.
+	if repo, hdr := m.headerRepo(); hdr {
+		folded := false
+		if ps, ok := m.section.(*PRSection); ok {
+			folded = ps.isFolded(repo)
+		}
+		cells := []statusCell{}
+		if folded {
+			cells = append(cells, keep("↵", "unfold"), keep("e", "unfold"))
+		} else {
+			cells = append(cells, keep("↵", "session"))
+			if ps, ok := m.section.(*PRSection); ok && repo != ps.launch {
+				cells = append(cells, keep("e", "fold"))
+			}
+		}
+		cells = append(cells, keep("/", "find"), keep("?", "keys"), keep("q", "quit"))
+		rule := sepStyle.Render(strings.Repeat("─", max(m.width, 1)))
+		return rule + "\n  " + strings.Join(shedToFit(cells, m.width), "  ")
+	}
 
 	cells := []statusCell{}
 	if card, ok := m.cursorCard(); ok && card.ActionKey != "" {

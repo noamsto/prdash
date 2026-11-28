@@ -1,0 +1,29 @@
+# #221: repo group headers are drawn on the board but the cursor can never
+# reach them, so there is no way to act on a repo as a whole.
+title: |
+  #221 an unfolded repo header is drawn but never selectable
+shape: rectangle
+
+shown: "PRSection.shown (section.go)" {
+  launch: "0-2 launch rows"
+  crows: "3-4 c/d rows"
+  stop: "-N fold stop (isFoldStop)"
+}
+
+draw: "renderList (prlist.go)" -> draw_header: "draws a line per group"
+draw_header: "repo header line" {
+  style.stroke: "#888888"
+}
+
+cursor: "Model.cursor" -> shown: "indexes shown only"
+cursor -> crows: "j/k land on rows"
+cursor -> stop: "reachable: e parks it there"
+
+gap: "no index, no focus: an unfolded header is unreachable" {
+  shape: note
+  style.fill: "#fde2e1"
+}
+draw_header -> gap: "not in shown"
+
+enter: "enter on a row" -> handoff: "runAction -> queueExit"
+handoff: "AppendHandoff / pendingExec" -> wt: "wt switch <branch>"

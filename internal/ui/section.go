@@ -241,6 +241,18 @@ func (s *PRSection) firstRowIndex(repo string) (int, bool) {
 	return 0, false
 }
 
+// isHeaderStart reports whether the header of i's repo group is the line
+// directly above it, which is what makes that row's header selectable: the
+// cursor steps onto it instead of past it. A folded group's stop is its own
+// header line, so it is never a start.
+func (s *PRSection) isHeaderStart(i int) bool {
+	if !s.repoGrouping || i < 0 || i >= len(s.shown) || s.isFoldStop(i) {
+		return false
+	}
+	j, ok := s.firstRowIndex(s.repoAt(i))
+	return ok && j == i
+}
+
 // groupStages counts repo's group by header bucket over the rows it shows, or
 // would show unfolded, so a folded header still summarizes its group.
 func (s *PRSection) groupStages(repo string) stageCounts {

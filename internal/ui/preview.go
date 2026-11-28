@@ -70,8 +70,8 @@ func (m *Model) detailCmdForCursor() tea.Cmd {
 		}
 		return m.fetchIssueDetailCmd(v.Number)
 	case "pr":
-		if m.section.(*PRSection).isFoldStop(m.cursor) {
-			return nil
+		if _, hdr := m.headerRepo(); hdr {
+			return nil // a group header has no PR detail to fetch
 		}
 		r := gh.PRRef{Repo: v.Repo, Number: v.Number}
 		if m.fresh[r] || m.cacheFresh(detailKey(r.Repo, r.Number)) {
@@ -328,7 +328,7 @@ func (m Model) previewParts() (head, body string) {
 	if !ok {
 		return "", ""
 	}
-	if ps.isFoldStop(m.cursor) {
+	if _, hdr := m.headerRepo(); hdr {
 		return m.groupSummary(ps, w)
 	}
 	head = identityHeader(ps.prAt(m.cursor), w-2) + "\n\n" + renderTabBar(expandedTabs, m.expandedTab, w)
@@ -338,7 +338,7 @@ func (m Model) previewParts() (head, body string) {
 	return head, m.expandedBody(w)
 }
 
-// groupSummary is the preview of a fold stop: the group's repo and its stage
+// groupSummary is the preview of a group header: the group's repo and its stage
 // buckets, from rows already on the board.
 func (m Model) groupSummary(ps *PRSection, w int) (head, body string) {
 	repo := ps.repoAt(m.cursor)
@@ -351,8 +351,22 @@ func (m Model) groupSummary(ps *PRSection, w int) (head, body string) {
 			lines = append(lines, fmt.Sprintf("%s %d %s", stageGlyph(b), n, stageLabel(b)))
 		}
 	}
-	lines = append(lines, "", dimStyle.Render("e to unfold"))
+	lines = append(lines, "", dimStyle.Render(m.headerActionHint(repo)))
 	return head, strings.Join(lines, "\n")
+}
+
+// headerActionHint is the preview's one line on what a focused group header
+// answers to: a folded one wants unfolding, an open one switches to that repo's
+// session and can still fold. The launch group never folds, so it is not offered.
+func (m Model) headerActionHint(repo string) string {
+	ps, ok := m.section.(*PRSection)
+	if ok && ps.isFolded(repo) {
+		return "e to unfold"
+	}
+	if ok && repo == ps.launch {
+		return "↵ to switch to " + repo
+	}
+	return "↵ to switch to " + repo + " · e to fold"
 }
 
 // previewPane is the whole side pane, head and body together — the measurement

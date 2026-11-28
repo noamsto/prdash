@@ -1,0 +1,25 @@
+# #221 after the change: header focus is an overlay on the cursor, so no shown
+# index moves, and enter on a focused header switches that repo's session.
+title: |
+  #221 header focus overlays the cursor; enter switches the repo's session
+shape: rectangle
+
+step: "stepCursor (new, prlist.go)" -> hdr: "j/k stop on a header"
+hdr: "Model.hdrRepo (new)" -> focus: "headerRepo()"
+focus: "headerRepo() = stop OR hdrRepo row"
+
+focus -> guard: "foldStop() wrapper"
+guard: "every PR-only key guard" -> hint: "headerHint: pick a PR first"
+focus -> preview: "previewParts -> groupSummary + switch hint"
+focus -> footer: "statusBar: enter session, e fold"
+focus -> render: "renderList: header highlighted, row unfocused"
+
+step -> rows: "isHeaderStart (new, section.go)"
+rows: "group's first row keeps its shown index"
+
+enter: "enter on a header" -> sw: "switchRepoSession (new, actions.go)"
+sw -> co: "checkoutDir(repo)"
+co -> q: "queueExit(enter, [wt switch ^])"
+q -> handoff: "AppendHandoff / pendingExec"
+co -> notice: "no checkout -> switchNotice"
+folded: "enter on a folded stop" -> unfold: "toggleFold (unchanged)"
