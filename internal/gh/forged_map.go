@@ -10,8 +10,6 @@ import (
 // forgedMaxLabels matches GraphSource's labels(first: 20).
 const forgedMaxLabels = 20
 
-func forgeRepo(repo string) (forge.RepoRef, error) { return forge.ParseRepo(repo) }
-
 func mapForgedPR(c forge.Change) PR {
 	p := PR{
 		ID:                c.ID,

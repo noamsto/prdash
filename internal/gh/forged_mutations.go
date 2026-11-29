@@ -8,7 +8,6 @@ import (
 	"github.com/noamsto/forged/forge"
 )
 
-// forgedInvalidateTimeout bounds each key's invalidate call.
 const forgedInvalidateTimeout = 5 * time.Second
 
 var _ MutationSource = ForgedSource{}
@@ -110,7 +109,7 @@ func (s ForgedSource) stackPeers(pr PRRef) []PRRef {
 func (s ForgedSource) invalidate(refs ...PRRef) {
 	var wg sync.WaitGroup
 	for _, ref := range refs {
-		repo, err := forgeRepo(ref.Repo)
+		repo, err := forge.ParseRepo(ref.Repo)
 		if err != nil {
 			continue
 		}

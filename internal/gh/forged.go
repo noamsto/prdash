@@ -135,8 +135,6 @@ func (s ForgedSource) FetchCrossRepoPRs(filter string, limit int) ([]PR, []byte,
 	if authoredErr != nil || ownedErr != nil {
 		return fallback()
 	}
-	// mergeCrossRepo keeps first occurrences in order, so merging the
-	// concatenation equals merging the two lists.
 	prs, err := s.withStacks(append(mapForgedPRs(authored), mapForgedPRs(owned)...))
 	if err != nil {
 		return fallback()
@@ -298,7 +296,7 @@ func (s ForgedSource) FetchStates(refs []PRRef) (map[PRRef]ItemState, error) {
 }
 
 func (s ForgedSource) change(ctx context.Context, ref PRRef, o client.ReadOptions) (forge.Change, error) {
-	repo, err := forgeRepo(ref.Repo)
+	repo, err := forge.ParseRepo(ref.Repo)
 	if err != nil {
 		return forge.Change{}, err
 	}

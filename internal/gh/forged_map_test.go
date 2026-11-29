@@ -231,16 +231,6 @@ func TestMapForgedState(t *testing.T) {
 	}
 }
 
-func TestForgeRepo(t *testing.T) {
-	r, err := forgeRepo("o/r")
-	if err != nil || r.Host != "github.com" || r.Owner != "o" || r.Name != "r" {
-		t.Errorf("forgeRepo = %+v, %v", r, err)
-	}
-	if _, err := forgeRepo("nonsense"); err == nil {
-		t.Error("want error for malformed repo")
-	}
-}
-
 func TestForgedMapGoldenParity(t *testing.T) {
 	ql := qlPR{
 		ID: "PR_1", Number: 7, Title: "Add thing", Body: "body text", URL: "https://github.com/o/r/pull/7",
