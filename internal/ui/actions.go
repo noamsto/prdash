@@ -75,6 +75,30 @@ func otherRepoSwitchArgv(argv []string, dir string) []string {
 	return append([]string{"wt", "-C", dir}, argv[1:]...)
 }
 
+// defaultBranchShortcut is worktrunk's target for a repo's default branch, whose
+// worktree is the repo's main checkout — the session a repo header switches to.
+const defaultBranchShortcut = "^"
+
+// switchRepoSession sends the shell to repo's own session: its default branch's
+// worktree, through the same exits-TUI handoff `enter` uses on a PR row. It
+// skips the row path's pre-flight because a literal `^` is not a branch name the
+// pre-flight can resolve to a worktree path: it would answer "no collision"
+// whatever the tree looks like. worktrunk's own refusal is the guard, and it
+// surfaces in the shell after the board closes.
+func (m *Model) switchRepoSession(repo string) tea.Cmd {
+	dir, err := m.checkoutDir(repo)
+	if err != nil {
+		m.switchNotice = err.Error()
+		return nil
+	}
+	argv := []string{"wt", "switch", defaultBranchShortcut}
+	if dir != m.dir {
+		argv = otherRepoSwitchArgv(argv, dir)
+	}
+	m.queueExit("enter", argv)
+	return tea.Quit
+}
+
 // clipboardText is the payload a copy action writes for one PR.
 func clipboardText(builtin string, v action.Vars) string {
 	switch builtin {
@@ -278,8 +302,8 @@ func switchNoticeBody(r gh.SwitchPreflight, branch string) string {
 // runAction executes a single-scope action against the cursor row. exits-tui
 // actions hand off (or queue) the command and quit; inline actions run via the runner.
 func (m *Model) runAction(a action.Action) tea.Cmd {
-	if repo, stop := m.foldStop(); stop {
-		return m.hint("unfold " + repo + " with e first")
+	if repo, hdr := m.headerRepo(); hdr {
+		return m.hint(m.headerHint(repo))
 	}
 	if m.cascade != nil && !a.ExitsTUI {
 		// A live cascade owns the mutation sequence; interleaving a second one
@@ -733,8 +757,8 @@ const bulkWarnThreshold = 4
 // targets a PR the viewer didn't author or fans out across a bulk selection, would
 // cascade up a stack, or when it would open more than bulkWarnThreshold worktrees.
 func (m *Model) startBulk(a action.Action) tea.Cmd {
-	if repo, stop := m.foldStop(); stop {
-		return m.hint("unfold " + repo + " with e first")
+	if repo, hdr := m.headerRepo(); hdr {
+		return m.hint(m.headerHint(repo))
 	}
 	if m.cascade != nil && !a.ExitsTUI {
 		return nil // a live cascade owns the mutation sequence
