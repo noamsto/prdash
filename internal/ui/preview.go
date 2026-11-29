@@ -360,10 +360,10 @@ func (m Model) groupSummary(ps *PRSection, w int) (head, body string) {
 // one offers the session switch (which a repo with no local checkout answers
 // with the checkout notice) and the fold, which the launch group never has.
 func (m Model) headerActionHint(repo string) string {
-	enter, fold := m.headerKeys(repo)
-	if enter == "unfold" {
+	if ps, ok := m.section.(*PRSection); ok && ps.isFolded(repo) {
 		return "e to unfold"
 	}
+	enter, fold := m.headerKeys(repo)
 	hint := "↵ " + enter
 	if fold != "" {
 		hint += " · e " + fold

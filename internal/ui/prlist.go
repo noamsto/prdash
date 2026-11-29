@@ -4620,7 +4620,9 @@ func (m Model) actionHints() (label string, hints []keyHint) {
 		enter, fold := m.headerKeys(repo)
 		hs := []keyHint{{"↵", enter, nil}}
 		if fold != "" {
-			hs = append(hs, keyHint{"e", fold, nil})
+			// The panel's own ctrl+e cell is labelled "fold" (it folds the panel),
+			// so this one names the object it folds.
+			hs = append(hs, keyHint{"e", fold + " group", nil})
 		}
 		return repo + " header", hs
 	}

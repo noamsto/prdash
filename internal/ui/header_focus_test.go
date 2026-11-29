@@ -206,6 +206,22 @@ func TestHeaderFocusPreviewAndFooter(t *testing.T) {
 				t.Errorf("panel offers %q on a header", h.key)
 			}
 		}
+		// The panel keeps the height reserved for the full action set, so crossing
+		// a header must not move the board above it.
+		for _, w := range []int{60, 90, 140} {
+			if got, want := strings.Count(m.keysActionsPanel(w), "\n")+1, panelRowsFor(w-2); got != want {
+				t.Errorf("header panel at width %d is %d rows, want the reserved %d", w, got, want)
+			}
+		}
+	})
+
+	t.Run("focus earned on another row does not apply", func(t *testing.T) {
+		m, _, _ := headerFocusModel(t)
+		m = focusHeader(t, m, "c/d")
+		m.hdrAt = m.cursor - 1 // same repo, same row, focus earned elsewhere
+		if _, ok := m.headerRepo(); ok {
+			t.Error("header focus applied at an index that never earned it")
+		}
 	})
 
 	t.Run("a bare cursor write drops the focus and still moves", func(t *testing.T) {
