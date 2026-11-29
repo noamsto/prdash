@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/noamsto/forged/client"
 
 	"github.com/noamsto/prdash/internal/cache"
 	"github.com/noamsto/prdash/internal/gh"
@@ -111,7 +112,7 @@ func main() {
 	}
 	c := cache.Open(filepath.Join(stateDir, "prdash", "results-cache.json"))
 
-	m := buildModel(dir, repo, gh.NewGraphSource(tok, repo), c)
+	m := buildModel(dir, repo, gh.NewGraphSource(tok, repo), client.New(""), c)
 	m.SetLaunchCheckout(local)
 	m.SetPathFree(pathFree)
 
@@ -133,8 +134,10 @@ func main() {
 	}
 }
 
-// buildModel wires the model for repo ("" for the all-repos board) to gs and c.
-func buildModel(dir, repo string, gs gh.GraphSource, c *cache.Cache) ui.Model {
+// buildModel wires the model for repo ("" for the all-repos board) to gs, c and
+// the forged daemon behind fc, which serves PR lists, checks and held states.
+func buildModel(dir, repo string, gs gh.GraphSource, fc *client.Client, c *cache.Cache) ui.Model {
+	fs := gh.NewForgedSource(gs, fc)
 	m := ui.NewModel(dir, "is:open", c)
 	m.SetRepo(repo)
 	root := os.Getenv("PRDASH_REPOS_ROOT")
@@ -145,17 +148,17 @@ func buildModel(dir, repo string, gs gh.GraphSource, c *cache.Cache) ui.Model {
 	if os.Getenv("PRDASH_FRAME") == "1" {
 		m.SetOuterFrame(true)
 	}
-	m.SetPRSource(gs)
+	m.SetPRSource(fs)
 	m.SetDetailSource(gs)
 	m.SetStackSource(gs)
-	m.SetCrossRepoSource(gs)
-	m.SetChecksSource(gs)
-	m.SetStateSource(gs)
+	m.SetCrossRepoSource(fs)
+	m.SetChecksSource(fs)
+	m.SetStateSource(fs)
 	m.SetIssueSource(gs)
 	m.SetIssueDetailSource(gs)
 	m.SetViewerSource(gs)
 	m.SetMembersSource(gs)
-	m.SetMutationSource(gs)
+	m.SetMutationSource(fs)
 	m.SetActionsSource(gs)
 	m.SetRunsSource(gs)
 	m.SetRateSource(gs)

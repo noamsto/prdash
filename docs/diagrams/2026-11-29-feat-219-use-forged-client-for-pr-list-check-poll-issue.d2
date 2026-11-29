@@ -1,0 +1,30 @@
+direction: right
+
+ui: internal/ui {
+  list: "prlist.go\nfetchCmd / sectionsFetchCmd"
+  poll: "prlist.go\npollChecksCmd (30s beat)"
+  held: "held.go\nheldStatesCmd"
+  act: "actions.go\nnativeMutationFn"
+}
+
+graph: "gh.GraphSource" {
+  prs: "FetchPRs /\nFetchCrossRepoPRs"
+  checks: "FetchChecks"
+  states: "FetchStates"
+  mut: "mutations_graphql.go"
+}
+
+github: "GitHub GraphQL" {shape: cloud}
+forged: "forged daemon\n(shared cache, unused)" {shape: cylinder; class: warn}
+others: "other local tools" {shape: person}
+
+ui.list -> graph.prs: every refresh
+ui.poll -> graph.checks: every beat
+ui.held -> graph.states: row departs
+ui.act -> graph.mut: merge / ready / ...
+graph.prs -> github: search {class: warn; style.animated: true}
+graph.checks -> github: aliased batch {class: warn; style.animated: true}
+graph.states -> github: aliased batch {class: warn}
+graph.mut -> github: mutation
+others -> forged: reads
+forged -> github: shared polls

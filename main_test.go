@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/noamsto/forged/client"
 
 	"github.com/noamsto/prdash/internal/cache"
 	"github.com/noamsto/prdash/internal/gh"
@@ -33,7 +34,7 @@ func TestResolveRepoNoRepoStarts(t *testing.T) {
 	}
 
 	c := cache.Open(filepath.Join(state, "prdash", "results-cache.json"))
-	m := buildModel(t.TempDir(), repo, gh.NewGraphSource("x", repo), c)
+	m := buildModel(t.TempDir(), repo, gh.NewGraphSource("x", repo), client.New(filepath.Join(t.TempDir(), "absent.sock")), c)
 	next, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
 	if v := next.View().Content; !strings.Contains(v, "all repos") {
 		t.Fatalf("view lacks %q:\n%s", "all repos", v)
@@ -123,7 +124,7 @@ func TestLaunchRepoFlagOutsideCheckout(t *testing.T) {
 	t.Setenv("PRDASH_REPOS_ROOT", t.TempDir())
 
 	c := cache.Open(filepath.Join(state, "prdash", "results-cache.json"))
-	m := buildModel(t.TempDir(), "owner/name", gh.NewGraphSource("x", "owner/name"), c)
+	m := buildModel(t.TempDir(), "owner/name", gh.NewGraphSource("x", "owner/name"), client.New(filepath.Join(t.TempDir(), "absent.sock")), c)
 	m.SetLaunchCheckout(false)
 	next, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
 	v := next.View().Content

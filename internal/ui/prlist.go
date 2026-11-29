@@ -1606,9 +1606,14 @@ func (m *Model) Hydrate() {
 // result so a background prewarm of a non-current preset lands in the cache
 // without repainting the view. replace rides onto prsFetchedMsg.replace,
 // marking the result as a requested replace (ctrl+r, filter/tab switch)
-// rather than an unrequested background reconcile.
+// rather than an unrequested background reconcile. A requested replace reads
+// through any shared cache (gh.FreshPRSource); a background reconcile accepts
+// the cache's answer.
 func (m Model) fetchCmd(filter string, replace bool) tea.Cmd {
 	src := m.prSource
+	if replace {
+		src = gh.FreshPRSource(src)
+	}
 	return func() tea.Msg {
 		prs, raw, err := src.FetchPRs(filter, defaultLimit)
 		if err != nil {
@@ -1646,6 +1651,10 @@ func (m Model) sectionsFetchCmd(replace bool) tea.Cmd {
 	crossSrc := m.crossSource
 	if state != "open" {
 		crossSrc = nil
+	}
+	if replace {
+		src = gh.FreshPRSource(src)
+		crossSrc = gh.FreshCrossRepoPRSource(crossSrc)
 	}
 	reviewF := searchFor("pr", state, reviewBody)
 	reviewedF := searchFor("pr", state, reviewedBody)
@@ -1701,6 +1710,9 @@ func (m Model) sectionsFetchCmd(replace bool) tea.Cmd {
 // hint, and a missing cross source lands an empty board.
 func (m Model) noRepoSectionsFetchCmd(replace bool) tea.Cmd {
 	crossSrc := m.crossSource
+	if replace {
+		crossSrc = gh.FreshCrossRepoPRSource(crossSrc)
+	}
 	state := m.state
 	return func() tea.Msg {
 		if crossSrc == nil {

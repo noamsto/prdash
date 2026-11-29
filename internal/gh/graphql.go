@@ -56,9 +56,14 @@ func (s GraphSource) FetchPRs(filter string, limit int) ([]PR, []byte, error) {
 	if s.repo == "" {
 		return nil, nil, ErrNoRepo
 	}
-	// gh pr list --search implicitly scopes to the repo and to PRs; the raw
-	// search API needs both qualifiers spelled out.
-	return s.fetchSearch(fmt.Sprintf("repo:%s is:pr %s", s.repo, filter), limit)
+	return s.fetchSearch(repoPRQuery(s.repo, filter), limit)
+}
+
+// repoPRQuery is the FetchPRs search query. gh pr list --search implicitly
+// scopes to the repo and to PRs; the raw search API needs both qualifiers
+// spelled out.
+func repoPRQuery(repo, filter string) string {
+	return fmt.Sprintf("repo:%s is:pr %s", repo, filter)
 }
 
 // FetchCrossRepoPRs lists PRs matching filter in every repo except s.repo that
@@ -67,10 +72,7 @@ func (s GraphSource) FetchPRs(filter string, limit int) ([]PR, []byte, error) {
 // share one aliased request and merge here: deduped by PR, newest first, capped
 // at limit.
 func (s GraphSource) FetchCrossRepoPRs(filter string, limit int) (prs []PR, raw []byte, err error) {
-	base := "is:pr " + filter
-	if s.repo != "" {
-		base = fmt.Sprintf("is:pr -repo:%s %s", s.repo, filter)
-	}
+	authoredQ, ownedQ := crossRepoQueries(s.repo, filter)
 	var res struct {
 		Authored struct {
 			Nodes []struct {
@@ -84,20 +86,46 @@ func (s GraphSource) FetchCrossRepoPRs(filter string, limit int) (prs []PR, raw 
 		} `graphql:"owned: search(query: $owned, type: ISSUE, first: $limit)"`
 	}
 	vars := map[string]any{
-		"authored": githubv4.String(base + " author:@me"),
-		"owned":    githubv4.String(base + " user:@me"),
+		"authored": githubv4.String(authoredQ),
+		"owned":    githubv4.String(ownedQ),
 		"limit":    gqlInt(limit),
 	}
 	if err := s.client.Query(context.Background(), &res, vars); err != nil {
 		return nil, nil, err
 	}
+	authored := make([]PR, 0, len(res.Authored.Nodes))
+	for _, n := range res.Authored.Nodes {
+		authored = append(authored, mapPR(n.PR))
+	}
+	owned := make([]PR, 0, len(res.Owned.Nodes))
+	for _, n := range res.Owned.Nodes {
+		owned = append(owned, mapPR(n.PR))
+	}
+	merged := mergeCrossRepo(limit, authored, owned)
+	raw, err = json.Marshal(merged)
+	if err != nil {
+		return nil, nil, err
+	}
+	return merged, raw, nil
+}
+
+// crossRepoQueries builds the two search queries FetchCrossRepoPRs runs: PRs
+// the viewer authored and PRs under their account, outside repo when set.
+func crossRepoQueries(repo, filter string) (authored, owned string) {
+	base := "is:pr " + filter
+	if repo != "" {
+		base = fmt.Sprintf("is:pr -repo:%s %s", repo, filter)
+	}
+	return base + " author:@me", base + " user:@me"
+}
+
+// mergeCrossRepo dedupes lists by PR (first occurrence wins), sorts newest
+// first and caps at limit.
+func mergeCrossRepo(limit int, lists ...[]PR) []PR {
 	seen := map[PRRef]bool{}
-	merged := make([]PR, 0, len(res.Authored.Nodes)+len(res.Owned.Nodes))
-	for _, nodes := range [][]struct {
-		PR qlPR `graphql:"... on PullRequest"`
-	}{res.Authored.Nodes, res.Owned.Nodes} {
-		for _, n := range nodes {
-			p := mapPR(n.PR)
+	merged := []PR{}
+	for _, list := range lists {
+		for _, p := range list {
 			if seen[p.Ref()] {
 				continue
 			}
@@ -109,11 +137,7 @@ func (s GraphSource) FetchCrossRepoPRs(filter string, limit int) (prs []PR, raw 
 	if len(merged) > limit {
 		merged = merged[:limit]
 	}
-	raw, err = json.Marshal(merged)
-	if err != nil {
-		return nil, nil, err
-	}
-	return merged, raw, nil
+	return merged
 }
 
 func (s GraphSource) fetchSearch(q string, limit int) ([]PR, []byte, error) {
