@@ -1760,7 +1760,7 @@ func (m Model) repoSectionsFetchCmd(repo string) tea.Cmd {
 			return sectionsFetchedMsg{state: state, replace: true, repo: repo, crossErr: err}
 		}
 		kept := slices.DeleteFunc(slices.Clone(prs), func(p gh.PR) bool {
-			return !strings.EqualFold(p.Repo, repo) || !(owned || p.Author.Login == viewer)
+			return !strings.EqualFold(p.Repo, repo) || (!owned && p.Author.Login != viewer)
 		})
 		return sectionsFetchedMsg{state: state, replace: true, repo: repo, cross: kept, crossOK: true}
 	}
