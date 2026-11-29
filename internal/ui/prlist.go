@@ -4758,7 +4758,7 @@ func (m Model) actionHints() (label string, hints []keyHint) {
 			// so this one names the object it folds.
 			hs = append(hs, keyHint{"e", fold + " group", nil})
 		}
-		return repo + " header", hs
+		return repo + " header", append(hs, keyHint{"r", "refresh repo", nil})
 	}
 	batch := m.sel.count() > 0
 	for _, k := range actionOrder {
@@ -4858,7 +4858,7 @@ func (m Model) statusBar() string {
 		if fold != "" {
 			cells = append(cells, keep("e", fold))
 		}
-		cells = append(cells, keep("/", "find"))
+		cells = append(cells, statusCell{hint("r", "refresh repo"), shedRunExtra}, keep("/", "find"))
 	} else {
 		if card, ok := m.cursorCard(); ok && card.ActionKey != "" {
 			cells = append(cells, keep(card.ActionKey, card.ActionLabel))

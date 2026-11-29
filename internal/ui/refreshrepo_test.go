@@ -416,3 +416,16 @@ func TestLegendListsBothRefreshKeys(t *testing.T) {
 		t.Error("runs legend should list a single refresh entry")
 	}
 }
+
+func TestHeaderHintsNameRefreshRepo(t *testing.T) {
+	m, _ := repoRefreshBoard(t, &fakeCrossSource{})
+	headerFocusOn(t, &m, "c/d")
+
+	_, hints := m.actionHints()
+	if !slices.ContainsFunc(hints, func(k keyHint) bool { return k.key == "r" && k.label == "refresh repo" }) {
+		t.Errorf("header actions = %v, want an r refresh repo entry", hints)
+	}
+	if got := m.headerActionHint("c/d"); !strings.Contains(got, "r refresh repo") {
+		t.Errorf("header preview hint = %q, want it to name r refresh repo", got)
+	}
+}
