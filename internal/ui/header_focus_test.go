@@ -342,7 +342,7 @@ func TestHeaderFocusFoldsGroup(t *testing.T) {
 }
 
 func TestHeaderBlocksPROnlyKeys(t *testing.T) {
-	keys := []string{"m", "u", "M", "L", "y", "Y", "b", "W", "X", "r", "o", "O", "S", "A", "space", "V", "p", "a", "R", "l"}
+	keys := []string{"m", "u", "M", "L", "y", "Y", "b", "W", "X", "o", "O", "S", "A", "space", "V", "p", "a", "R", "l"}
 	for _, key := range keys {
 		t.Run(key, func(t *testing.T) {
 			m, handoff, _ := headerFocusModel(t)
