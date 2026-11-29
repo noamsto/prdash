@@ -19,14 +19,21 @@ import (
 // maxAgeLog records the max_age query value of every /v1/search the fake
 // daemon serves; "" means the parameter was absent (daemon default).
 type maxAgeLog struct {
-	mu   sync.Mutex
-	ages []string
+	mu      sync.Mutex
+	ages    []string
+	queries []string
 }
 
 func (l *maxAgeLog) snapshot() []string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return append([]string(nil), l.ages...)
+}
+
+func (l *maxAgeLog) searches() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([]string(nil), l.queries...)
 }
 
 // forgedSourceRecordingMaxAge builds a ForgedSource over a fake daemon that
@@ -48,6 +55,7 @@ func forgedSourceRecordingMaxAge(t *testing.T, repo string) (gh.ForgedSource, *m
 	mux.HandleFunc("GET /v1/search", func(w http.ResponseWriter, r *http.Request) {
 		log.mu.Lock()
 		log.ages = append(log.ages, r.URL.Query().Get("max_age"))
+		log.queries = append(log.queries, r.URL.Query().Get("q"))
 		log.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"changes": []any{}})

@@ -38,10 +38,11 @@ type sectionsFetchedMsg struct {
 	reviewRaw, reviewedRaw, openRaw []byte
 	cross                           []gh.PR // other repos' open PRs; meaningful only when crossOK
 	crossRaw                        []byte
-	crossOK                         bool  // the cross search ran and succeeded; false keeps the painted cross rows
-	crossErr                        error // the cross search's failure, surfaced as a hint rather than a board error
-	replace                         bool  // requested (ctrl+r, filter/tab switch) vs. an unrequested background reconcile
-	launch                          bool  // the startup reconcile; see launchFetchCmds
+	crossOK                         bool   // the cross search ran and succeeded; false keeps the painted cross rows
+	crossErr                        error  // the cross search's failure, surfaced as a hint rather than a board error
+	replace                         bool   // requested (ctrl+r, filter/tab switch) vs. an unrequested background reconcile
+	launch                          bool   // the startup reconcile; see launchFetchCmds
+	repo                            string // a per-repo refresh: only this repo's rows are in the message
 }
 
 // issueSectionsFetchedMsg carries the three halves of the issue sections view

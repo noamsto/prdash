@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -15,6 +16,12 @@ import (
 func (m *Model) clearHeld() {
 	m.held = map[gh.PRRef]string{}
 	m.heldGen++
+}
+
+// clearHeldRepo drops the held-row state of one repo's rows. heldGen stays: a
+// lookup in flight for other repos' held rows is still wanted.
+func (m *Model) clearHeldRepo(repo string) {
+	maps.DeleteFunc(m.held, func(r gh.PRRef, _ string) bool { return strings.EqualFold(r.Repo, repo) })
 }
 
 // overlaySessionMerged marks a fetched OPEN PR merged when prdash saw it merge
