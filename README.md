@@ -55,8 +55,8 @@ go build -o prdash . && ./prdash
 | `g` | group the default board by author instead of Review requested / Mine / Others (PR only) |
 | `e` | fold / unfold the focused repo group (default PR board); the current repo's group stays expanded |
 | `/` | fuzzy find · `space` select · `V` select cluster → category → all → none |
-| `ctrl+r` | refresh the focused repo's rows with a fresh read (default PR board with several repos; otherwise the whole board) |
-| `ctrl+shift+r` · `F5` | refresh the whole board and drop held rows (`ctrl+shift+r` needs a terminal with keyboard enhancements; `F5` works everywhere) |
+| `ctrl+r` · `F5` | refresh the whole board and drop held rows |
+| `r` on a repo group header | refresh only that repo's rows with a fresh read (default PR board with several repos; otherwise the whole board) |
 | `a` | actions menu · `?` legend · `q` quit · `ctrl+c` quits from anywhere, prompts and overlays included |
 
 Actions on the focused PR (or the whole selection):

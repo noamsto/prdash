@@ -1766,16 +1766,16 @@ func (m Model) repoSectionsFetchCmd(repo string) tea.Cmd {
 	}
 }
 
-// refreshRepo is the repo ctrl+r refreshes alone: the repo of the cursor's row
-// or header on a default PR board that shows several repos. Anything else has
-// no repo scope to narrow to, so ctrl+r refreshes the whole board.
-func (m Model) refreshRepo() (string, bool) {
+// headerRefreshRepo is the repo r refreshes alone: the repo whose group header
+// the cursor is on, on a default PR board that shows several repos. Anything
+// else has no repo scope to narrow to, so r on a header refreshes the whole board.
+func (m Model) headerRefreshRepo() (string, bool) {
 	ps, ok := m.section.(*PRSection)
-	if !ok || !m.sectionsDefault() || m.viewerLogin == "" || m.cursor < 0 || m.cursor >= ps.Len() {
+	repo, hdr := m.headerRepo()
+	if !ok || !hdr || !m.sectionsDefault() || m.viewerLogin == "" {
 		return "", false
 	}
-	repo := ps.repoAt(m.cursor)
-	if repo == "" || (!strings.EqualFold(repo, m.repo) && m.crossSource == nil) {
+	if !strings.EqualFold(repo, m.repo) && m.crossSource == nil {
 		return "", false
 	}
 	for _, p := range ps.prs {
@@ -1786,9 +1786,9 @@ func (m Model) refreshRepo() (string, bool) {
 	return "", false
 }
 
-// refreshRepoCmd is ctrl+r: a fresh read of the cursor's repo, else refreshCmd(true).
-func (m *Model) refreshRepoCmd() tea.Cmd {
-	repo, ok := m.refreshRepo()
+// headerRefreshCmd is r on a group header: a fresh read of that repo, else refreshCmd(true).
+func (m *Model) headerRefreshCmd() tea.Cmd {
+	repo, ok := m.headerRefreshRepo()
 	if !ok {
 		return m.refreshCmd(true)
 	}
@@ -3384,13 +3384,9 @@ func (m Model) updateMsg(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, m.cycleBoard(1)
 			}
 			return m, m.cycleBoard(-1)
-		case "ctrl+r":
+		case "ctrl+r", "f5":
 			// A refresh the user asked for by name: held rows go once its result
 			// lands. Every other refresh (post-action, CI poll) keeps them.
-			return m, m.refreshRepoCmd()
-		case "ctrl+shift+r", "ctrl+shift+R", "f5":
-			// Terminals without keyboard enhancements send ctrl+shift+r as ctrl+r;
-			// F5 is the whole-board refresh that stays distinct everywhere.
 			return m, m.refreshCmd(true)
 		case "ctrl+e":
 			m.panelUnfolded = !m.panelUnfolded
@@ -3587,6 +3583,9 @@ func (m Model) updateMsg(msg tea.Msg) (tea.Model, tea.Cmd) {
 							return m, nil
 						}
 						return m, m.switchRepoSession(repo)
+					}
+					if msg.String() == "r" {
+						return m, m.headerRefreshCmd()
 					}
 					return m.statusHint(m.headerHint(repo))
 				}
@@ -4391,7 +4390,7 @@ func heldHint(example string) keyHint {
 func (m Model) keyPanes() []legendGroup {
 	refresh := []keyHint{{"ctrl+r", "refresh", nil}}
 	if m.mode == "pr" {
-		refresh = []keyHint{{"ctrl+r", "refresh repo", nil}, {"ctrl+shift+r / F5", "refresh all", nil}}
+		refresh = []keyHint{{"ctrl+r / F5", "refresh all", nil}, {"r", "refresh repo (on header)", nil}}
 	}
 	palette := legendGroup{"", slices.Concat([]keyHint{{"a", "actions", nil}, {"ctrl+e", "actions panel", nil}}, refresh,
 		[]keyHint{{"? / F1", "legend", nil}, {"q", "quit", nil}})}
@@ -4759,7 +4758,7 @@ func (m Model) actionHints() (label string, hints []keyHint) {
 			// so this one names the object it folds.
 			hs = append(hs, keyHint{"e", fold + " group", nil})
 		}
-		return repo + " header", hs
+		return repo + " header", append(hs, keyHint{"r", "refresh repo", nil})
 	}
 	batch := m.sel.count() > 0
 	for _, k := range actionOrder {
@@ -4859,7 +4858,7 @@ func (m Model) statusBar() string {
 		if fold != "" {
 			cells = append(cells, keep("e", fold))
 		}
-		cells = append(cells, keep("/", "find"))
+		cells = append(cells, statusCell{hint("r", "refresh repo"), shedRunExtra}, keep("/", "find"))
 	} else {
 		if card, ok := m.cursorCard(); ok && card.ActionKey != "" {
 			cells = append(cells, keep(card.ActionKey, card.ActionLabel))

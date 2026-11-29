@@ -367,7 +367,7 @@ func (m Model) headerActionHint(repo string) string {
 	if fold != "" {
 		hint += " · e " + fold
 	}
-	return hint
+	return hint + " · r refresh repo"
 }
 
 // previewPane is the whole side pane, head and body together — the measurement

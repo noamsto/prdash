@@ -198,11 +198,11 @@ func TestHeaderFocusPreviewAndFooter(t *testing.T) {
 		if !strings.Contains(label, "header") {
 			t.Errorf("panel label = %q, want it to name the header", label)
 		}
-		if len(hints) != 2 {
-			t.Fatalf("panel hints = %+v, want the switch and the fold", hints)
+		if len(hints) != 3 {
+			t.Fatalf("panel hints = %+v, want the switch, the fold and the repo refresh", hints)
 		}
 		for _, h := range hints {
-			if h.key != "↵" && h.key != "e" {
+			if h.key != "↵" && h.key != "e" && h.key != "r" {
 				t.Errorf("panel offers %q on a header", h.key)
 			}
 		}
@@ -342,7 +342,7 @@ func TestHeaderFocusFoldsGroup(t *testing.T) {
 }
 
 func TestHeaderBlocksPROnlyKeys(t *testing.T) {
-	keys := []string{"m", "u", "M", "L", "y", "Y", "b", "W", "X", "r", "o", "O", "S", "A", "space", "V", "p", "a", "R", "l"}
+	keys := []string{"m", "u", "M", "L", "y", "Y", "b", "W", "X", "o", "O", "S", "A", "space", "V", "p", "a", "R", "l"}
 	for _, key := range keys {
 		t.Run(key, func(t *testing.T) {
 			m, handoff, _ := headerFocusModel(t)
