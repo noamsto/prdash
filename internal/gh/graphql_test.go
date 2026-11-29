@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -276,5 +277,35 @@ func TestEmptyRepoFetchesNeverQuery(t *testing.T) {
 	}
 	if requests != 0 {
 		t.Errorf("HTTP requests = %d, want 0", requests)
+	}
+}
+
+func TestMergeCrossRepo(t *testing.T) {
+	at := func(h int) time.Time { return time.Date(2026, 1, 1, h, 0, 0, 0, time.UTC) }
+	pr := func(repo string, n, h int) PR { return PR{Repo: repo, Number: n, UpdatedAt: at(h)} }
+	authored := []PR{pr("a/x", 1, 1), pr("a/x", 2, 5)}
+	owned := []PR{pr("a/x", 1, 9), pr("b/y", 3, 3)}
+
+	got := mergeCrossRepo(10, authored, owned)
+	want := []PR{pr("a/x", 2, 5), pr("b/y", 3, 3), pr("a/x", 1, 1)}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("dedupe keeps first, newest first: got %+v, want %+v", got, want)
+	}
+	if got := mergeCrossRepo(2, authored, owned); len(got) != 2 || got[1].Number != 3 {
+		t.Errorf("cap at limit: got %+v", got)
+	}
+	if got := mergeCrossRepo(5); got == nil || len(got) != 0 {
+		t.Errorf("empty merge must be non-nil and empty, got %#v", got)
+	}
+}
+
+func TestCrossRepoQueries(t *testing.T) {
+	a, o := crossRepoQueries("a/x", "is:open")
+	if a != "is:pr -repo:a/x is:open author:@me" || o != "is:pr -repo:a/x is:open user:@me" {
+		t.Errorf("with repo: %q, %q", a, o)
+	}
+	a, o = crossRepoQueries("", "is:open")
+	if a != "is:pr is:open author:@me" || o != "is:pr is:open user:@me" {
+		t.Errorf("without repo: %q, %q", a, o)
 	}
 }

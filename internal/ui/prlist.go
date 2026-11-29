@@ -2038,7 +2038,9 @@ func (m Model) listFetchCmd(replace bool) tea.Cmd {
 
 // refreshCmd reconciles the current view: replace true is a requested replace
 // (ctrl+r), replace false an unrequested background reconcile (post-action,
-// CI poll, delayedRefreshMsg) that must not drop held rows.
+// CI poll, delayedRefreshMsg) that must not drop held rows. A requested replace
+// reads through any shared cache (gh.FreshPRSource) instead of accepting its
+// cached answer.
 func (m *Model) refreshCmd(replace bool) tea.Cmd {
 	m.refreshing = true
 	if m.mode == "run" {
@@ -2052,7 +2054,16 @@ func (m *Model) refreshCmd(replace bool) tea.Cmd {
 		}
 		return tea.Batch(fetch, m.startSpinner())
 	}
-	return tea.Batch(m.listFetchCmd(replace), m.startSpinner())
+	fetcher := *m
+	if replace {
+		if m.prSource != nil {
+			fetcher.prSource = gh.FreshPRSource(m.prSource)
+		}
+		if m.crossSource != nil {
+			fetcher.crossSource = gh.FreshCrossRepoPRSource(m.crossSource)
+		}
+	}
+	return tea.Batch(fetcher.listFetchCmd(replace), m.startSpinner())
 }
 
 // switchToFilter repoints the model at m.filter: it paints cached rows instantly
