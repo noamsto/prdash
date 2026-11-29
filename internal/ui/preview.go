@@ -351,22 +351,24 @@ func (m Model) groupSummary(ps *PRSection, w int) (head, body string) {
 			lines = append(lines, fmt.Sprintf("%s %d %s", stageGlyph(b), n, stageLabel(b)))
 		}
 	}
-	lines = append(lines, "", dimStyle.Render(m.headerActionHint(repo)))
+	lines = append(lines, "", dimStyle.Render(truncate(m.headerActionHint(repo), w-2)))
 	return head, strings.Join(lines, "\n")
 }
 
 // headerActionHint is the preview's one line on what a focused group header
-// answers to: a folded one wants unfolding, an open one switches to that repo's
-// session and can still fold. The launch group never folds, so it is not offered.
+// answers to, worded for what it promises: a folded one wants unfolding, an open
+// one offers the session switch (which a repo with no local checkout answers
+// with the checkout notice) and the fold, which the launch group never has.
 func (m Model) headerActionHint(repo string) string {
-	ps, ok := m.section.(*PRSection)
-	if ok && ps.isFolded(repo) {
+	enter, fold := m.headerKeys(repo)
+	if enter == "unfold" {
 		return "e to unfold"
 	}
-	if ok && repo == ps.launch {
-		return "↵ to switch to " + repo
+	hint := "↵ " + enter
+	if fold != "" {
+		hint += " · e " + fold
 	}
-	return "↵ to switch to " + repo + " · e to fold"
+	return hint
 }
 
 // previewPane is the whole side pane, head and body together — the measurement
@@ -476,6 +478,9 @@ func identityHeaderIssue(is gh.Issue, w int) string {
 
 // previewTitle is the side pane's border title.
 func (m Model) previewTitle() string {
+	if repo, hdr := m.headerRepo(); hdr {
+		return repo // the body is the group summary; a PR number here would lie
+	}
 	base := "Preview"
 	if v, ok := m.cursorVars(); ok && v.Number > 0 {
 		base = fmt.Sprintf("#%d", v.Number)

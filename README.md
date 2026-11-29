@@ -47,7 +47,7 @@ go build -o prdash . && ./prdash
 | `→` / `l` | open the expanded PR view (PR mode only) |
 | `⇥` (Tab) | cycle PRs → Issues → Runs |
 | `p` | unfold all comments in the preview's timeline (PR only) |
-| `z` | maximize the preview; `ctrl+j` / `ctrl+k` scroll it |
+| `z` | maximize the preview; `alt+j` / `alt+k` scroll it |
 | `s` | cycle state (open · merged · closed · …) |
 | `F` | filter by author (PR only) |
 | `R` | assign reviewers (PR only) |
@@ -139,8 +139,9 @@ for the rows it shows, so folding a group takes its PRs out of that work.
   group's stage counts with the keys that header answers to.
 - `enter` on a header switches the shell to that repo's main worktree: its
   default branch, where that repo's session lives, through the same
-  [worktree handoff](#worktree-handoff) `enter` uses on a PR row. `enter` on a
-  folded header unfolds it first.
+  [worktree handoff](#worktree-handoff) `enter` uses on a PR row. A repo with no
+  local checkout answers with the checkout notice instead. `enter` on a folded
+  header unfolds it first.
 - `e` folds a group to its header line, or unfolds it again. Other actions on a
   header — folded or not — do nothing and say so. Folding drops that group's
   selection. The current repo's group never folds: `e` on it is a no-op with a

@@ -68,6 +68,7 @@ type Model struct {
 	cursorRows        int    // display height of the cursor row
 	cursorTop         int    // topmost line to keep visible for the cursor (its group header, if any)
 	hdrRepo           string // repo whose group header the cursor is on; "" when on a PR row
+	hdrAt             int    // the shown index that header focus was earned on; it dies with the cursor
 	cursorHomed       bool   // the opening jump to Mine has been spent
 	cursorPinnedTop   bool   // a launch or filter/tab switch is awaiting its live replace; the cursor stays on the top row until it lands
 	previewOffset     int    // alt+j/k scroll position within the side preview
@@ -877,6 +878,9 @@ func (m *Model) stepCursor(delta int) {
 		m.moveCursor(delta)
 		return
 	}
+	if _, live := m.headerRepo(); !live {
+		m.hdrRepo = "" // a cursor move that skipped the clears must not eat this press
+	}
 	switch {
 	case m.hdrRepo != "" && delta > 0: // the header's group's first row
 		m.hdrRepo = ""
@@ -889,17 +893,21 @@ func (m *Model) stepCursor(delta int) {
 		m.hdrRepo = ""
 		m.moveCursor(delta)
 	case m.hdrRepo == "" && delta < 0 && ps.isHeaderStart(m.cursor):
-		m.hdrRepo = ps.repoAt(m.cursor)
-		m.previewOffset = 0
-		m.renderList()
+		m.setHeaderFocus(ps.repoAt(m.cursor))
 	case m.hdrRepo == "" && delta > 0 && ps.isHeaderStart(m.cursor+1):
 		m.cursor++
-		m.hdrRepo = ps.repoAt(m.cursor)
-		m.previewOffset = 0
-		m.renderList()
+		m.setHeaderFocus(ps.repoAt(m.cursor))
 	default:
 		m.moveCursor(delta)
 	}
+}
+
+// setHeaderFocus earns header focus on repo at the cursor's row, recording the
+// index so a cursor move that skips the clears cannot re-arm it (headerRepo).
+func (m *Model) setHeaderFocus(repo string) {
+	m.hdrRepo, m.hdrAt = repo, m.cursor
+	m.previewOffset = 0
+	m.renderList()
 }
 
 // rowKey is the set of inputs a cached row string was rendered under. When the
@@ -3397,13 +3405,15 @@ func (m Model) updateMsg(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.mode != "pr" {
 				return m, nil // tabs/expanded view are PR-only in v1
 			}
+			if repo, hdr := m.headerRepo(); hdr {
+				// Above the ShowSide branch: the expanded tabs belong to a PR, and
+				// expandedTab outlives the cursor, so a header must not move it.
+				return m.stopHint(repo)
+			}
 			if m.layout().ShowSide {
 				m.expandedTab = (m.expandedTab + 1) % len(expandedTabs)
 				m.checkCursor = 0
 				return m, nil
-			}
-			if repo, stop := m.foldStop(); stop {
-				return m.stopHint(repo)
 			}
 			m.enterExpanded() // narrow: no pane, open full-screen tabs
 			m.detailSeq++
@@ -3416,12 +3426,18 @@ func (m Model) updateMsg(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.mode != "pr" || !m.layout().ShowSide {
 				return m, nil
 			}
+			if repo, hdr := m.headerRepo(); hdr {
+				return m.stopHint(repo)
+			}
 			m.expandedTab = (m.expandedTab + len(expandedTabs) - 1) % len(expandedTabs)
 			m.checkCursor = 0
 			return m, nil
 		case "1", "2", "3", "4", "5", "6":
 			if m.mode != "pr" || !m.layout().ShowSide {
 				return m, nil
+			}
+			if repo, hdr := m.headerRepo(); hdr {
+				return m.stopHint(repo)
 			}
 			m.expandedTab = int(msg.String()[0] - '1')
 			m.checkCursor = 0
@@ -3473,8 +3489,9 @@ func (m *Model) foldStop() (repo string, ok bool) { return m.headerRepo() }
 
 // headerRepo reports the repo whose group header the cursor is on, either a
 // folded group's stop or the first row of an unfolded group while header focus
-// is on it. The focus self-heals: a filter, fold or repaint that leaves the
-// cursor anywhere else drops it.
+// is on it. The focus is tied to the index it was earned on, so a cursor move
+// that skips the clears (a restore, a jump) drops it instead of re-arming it
+// where the highlight and `enter` would disagree with what the user pressed.
 func (m *Model) headerRepo() (repo string, ok bool) {
 	ps, isPR := m.section.(*PRSection)
 	if !isPR || m.mode != "pr" || m.cursor < 0 || m.cursor >= ps.Len() {
@@ -3483,7 +3500,7 @@ func (m *Model) headerRepo() (repo string, ok bool) {
 	if ps.isFoldStop(m.cursor) {
 		return ps.repoAt(m.cursor), true
 	}
-	if m.hdrRepo == "" || ps.isFolded(m.hdrRepo) || ps.repoAt(m.cursor) != m.hdrRepo {
+	if m.hdrRepo == "" || m.hdrAt != m.cursor || ps.isFolded(m.hdrRepo) || ps.repoAt(m.cursor) != m.hdrRepo {
 		return "", false
 	}
 	i, found := ps.firstRowIndex(m.hdrRepo)
@@ -3496,6 +3513,21 @@ func (m Model) headerHint(repo string) string {
 		return "unfold " + repo + " with e first"
 	}
 	return repo + " header: pick a PR first"
+}
+
+// headerKeys is what a focused group header answers to: the worktree switch (or
+// the unfold of a folded group) and the fold, which the launch group never has.
+// The footer bar and the actions panel both read it, so the two can't drift.
+func (m Model) headerKeys(repo string) (enter, fold string) {
+	ps, ok := m.section.(*PRSection)
+	switch {
+	case ok && ps.isFolded(repo):
+		return "unfold", "unfold"
+	case ok && repo == ps.launch:
+		return "session", ""
+	default:
+		return "session", "fold"
+	}
 }
 
 // stopHint is the answer to a row key pressed on a group header.
@@ -4583,6 +4615,15 @@ func batchCapable(a action.Action) bool {
 // selection active the panel enters batch mode: only batch-capable actions show
 // (the single-only ones act on the cursor, not the selection, so they'd mislead).
 func (m Model) actionHints() (label string, hints []keyHint) {
+	if repo, hdr := m.headerRepo(); hdr {
+		// The panel would otherwise advertise ten keys this row refuses.
+		enter, fold := m.headerKeys(repo)
+		hs := []keyHint{{"↵", enter, nil}}
+		if fold != "" {
+			hs = append(hs, keyHint{"e", fold, nil})
+		}
+		return repo + " header", hs
+	}
 	batch := m.sel.count() > 0
 	for _, k := range actionOrder {
 		a, ok := m.actions[k]
@@ -4673,57 +4714,48 @@ func (m Model) statusBar() string {
 
 	// On a group header the bar carries that row's own keys and nothing that
 	// operates on a PR: no recommended action, no expand, no batch select.
-	if repo, hdr := m.headerRepo(); hdr {
-		folded := false
-		if ps, ok := m.section.(*PRSection); ok {
-			folded = ps.isFolded(repo)
+	hdrRepo, hdr := m.headerRepo()
+	cells := []statusCell{}
+	if hdr {
+		enter, fold := m.headerKeys(hdrRepo)
+		cells = append(cells, keep("↵", enter))
+		if fold != "" {
+			cells = append(cells, keep("e", fold))
 		}
-		cells := []statusCell{}
-		if folded {
-			cells = append(cells, keep("↵", "unfold"), keep("e", "unfold"))
-		} else {
-			cells = append(cells, keep("↵", "session"))
-			if ps, ok := m.section.(*PRSection); ok && repo != ps.launch {
-				cells = append(cells, keep("e", "fold"))
+		cells = append(cells, keep("/", "find"))
+	} else {
+		if card, ok := m.cursorCard(); ok && card.ActionKey != "" {
+			cells = append(cells, keep(card.ActionKey, card.ActionLabel))
+		}
+		enter := "worktree"
+		if m.mode == "run" {
+			enter = "logs"
+		}
+		cells = append(cells, keep("↵", enter), keep("a", "actions"))
+		if !m.noRepo() {
+			cells = append(cells, statusCell{hint("⇥", "PRs/Issues/Runs"), shedBoard})
+		}
+		if m.mode == "run" {
+			cells = append(cells, statusCell{hint("r", "rerun"), shedRunExtra}, statusCell{hint("o", "open"), shedRunExtra})
+		}
+		if m.mode == "pr" {
+			cells = append(cells, statusCell{hint("→", "expand"), shedExpand})
+			if m.layout().ShowSide {
+				// only unfolds the side preview's timeline
+				cells = append(cells, statusCell{hint("p", "all comments"), shedComments})
 			}
 		}
-		cells = append(cells, keep("/", "find"), keep("?", "keys"), keep("q", "quit"))
-		rule := sepStyle.Render(strings.Repeat("─", max(m.width, 1)))
-		return rule + "\n  " + strings.Join(shedToFit(cells, m.width), "  ")
-	}
-
-	cells := []statusCell{}
-	if card, ok := m.cursorCard(); ok && card.ActionKey != "" {
-		cells = append(cells, keep(card.ActionKey, card.ActionLabel))
-	}
-	enter := "worktree"
-	if m.mode == "run" {
-		enter = "logs"
-	}
-	cells = append(cells, keep("↵", enter), keep("a", "actions"))
-	if !m.noRepo() {
-		cells = append(cells, statusCell{hint("⇥", "PRs/Issues/Runs"), shedBoard})
-	}
-	if m.mode == "run" {
-		cells = append(cells, statusCell{hint("r", "rerun"), shedRunExtra}, statusCell{hint("o", "open"), shedRunExtra})
-	}
-	if m.mode == "pr" {
-		cells = append(cells, statusCell{hint("→", "expand"), shedExpand})
-		if m.layout().ShowSide {
-			// only unfolds the side preview's timeline
-			cells = append(cells, statusCell{hint("p", "all comments"), shedComments})
+		cells = append(cells, keep("/", "find"))
+		if m.mode != "run" {
+			cells = append(cells, statusCell{hint("space", "select"), shedSelect})
 		}
-	}
-	cells = append(cells, keep("/", "find"))
-	if m.mode != "run" {
-		cells = append(cells, statusCell{hint("space", "select"), shedSelect})
-	}
-	if m.mode == "pr" {
-		drafts := draftTagStyle.Render("drafts") // peach while drafts are on the board
-		if m.hideDrafts {
-			drafts = statusBarStyle.Render("drafts") // dimmed once they're hidden
+		if m.mode == "pr" {
+			drafts := draftTagStyle.Render("drafts") // peach while drafts are on the board
+			if m.hideDrafts {
+				drafts = statusBarStyle.Render("drafts") // dimmed once they're hidden
+			}
+			cells = append(cells, statusCell{accentStyle.Render("D") + statusBarStyle.Render(":") + drafts, shedDrafts})
 		}
-		cells = append(cells, statusCell{accentStyle.Render("D") + statusBarStyle.Render(":") + drafts, shedDrafts})
 	}
 	// ? never sheds: it is how you find whatever the bar just shed.
 	cells = append(cells, keep("?", "keys"), keep("q", "quit"))
@@ -4731,7 +4763,7 @@ func (m Model) statusBar() string {
 	parts := shedToFit(cells, m.width)
 	// Below the preview threshold the branch has nowhere else to live, and it is
 	// what the copy and worktree actions operate on.
-	if !m.layout().ShowSide {
+	if !hdr && !m.layout().ShowSide {
 		if v, ok := m.cursorVars(); ok && v.HeadRefName != "" {
 			bar := strings.Join(parts, "  ")
 			// 6 = the line's 2-cell indent, the 2-cell gap before this segment,

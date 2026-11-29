@@ -176,12 +176,48 @@ func TestHeaderFocusWalk(t *testing.T) {
 }
 
 func TestHeaderFocusPreviewAndFooter(t *testing.T) {
-	t.Run("the preview swaps to the group summary with a switch hint", func(t *testing.T) {
+	t.Run("the preview swaps to the group summary with the header's own keys", func(t *testing.T) {
 		m, _, _ := headerFocusModel(t)
 		m = focusHeader(t, m, "c/d")
-		pane := m.previewPane()
-		if !strings.Contains(pane, "c/d") || !strings.Contains(pane, "to switch") {
-			t.Errorf("preview = %q, want the c/d summary and a switch hint", pane)
+		pane := ansi.Strip(m.previewPane())
+		if !strings.Contains(pane, "c/d") || !strings.Contains(pane, "↵ session · e fold") {
+			t.Errorf("preview = %q, want the c/d summary and its key hints", pane)
+		}
+		if got := m.previewTitle(); got != "c/d" {
+			t.Errorf("previewTitle = %q, want the repo the summary is of", got)
+		}
+		if got := m.previewTitle(); strings.Contains(got, "#") {
+			t.Errorf("previewTitle names a PR under a header: %q", got)
+		}
+	})
+
+	t.Run("the actions panel lists only the header's keys", func(t *testing.T) {
+		m, _, _ := headerFocusModel(t)
+		m = focusHeader(t, m, "c/d")
+		label, hints := m.actionHints()
+		if !strings.Contains(label, "header") {
+			t.Errorf("panel label = %q, want it to name the header", label)
+		}
+		if len(hints) != 2 {
+			t.Fatalf("panel hints = %+v, want the switch and the fold", hints)
+		}
+		for _, h := range hints {
+			if h.key != "↵" && h.key != "e" {
+				t.Errorf("panel offers %q on a header", h.key)
+			}
+		}
+	})
+
+	t.Run("a bare cursor write drops the focus and still moves", func(t *testing.T) {
+		m, _, _ := headerFocusModel(t)
+		m = focusHeader(t, m, "c/d")
+		m.cursor = 2 // a jump that never passes through moveCursor
+		if _, ok := m.headerRepo(); ok {
+			t.Error("header focus survived a bare cursor write")
+		}
+		m = press(m, "j") // a stale flag must not swallow the press
+		if m.cursor != 3 {
+			t.Errorf("cursor = %d, want 3: the stale focus ate the keypress", m.cursor)
 		}
 	})
 
@@ -290,7 +326,7 @@ func TestHeaderFocusFoldsGroup(t *testing.T) {
 }
 
 func TestHeaderBlocksPROnlyKeys(t *testing.T) {
-	keys := []string{"m", "u", "M", "L", "y", "Y", "b", "W", "X", "r", "o", "O", "S", "A", "space", "V", "p", "a", "R"}
+	keys := []string{"m", "u", "M", "L", "y", "Y", "b", "W", "X", "r", "o", "O", "S", "A", "space", "V", "p", "a", "R", "l"}
 	for _, key := range keys {
 		t.Run(key, func(t *testing.T) {
 			m, handoff, _ := headerFocusModel(t)
@@ -311,6 +347,9 @@ func TestHeaderBlocksPROnlyKeys(t *testing.T) {
 			if out.showActions || out.expanded || out.previewExpanded {
 				t.Errorf("%s opened a surface from a header", key)
 			}
+			if out.expandedTab != 0 {
+				t.Errorf("%s moved the expanded tab from a header (sticky: it outlives the cursor)", key)
+			}
 			h := hintText(out)
 			if h == "" {
 				t.Fatalf("%s left no hint", key)
@@ -319,6 +358,27 @@ func TestHeaderBlocksPROnlyKeys(t *testing.T) {
 				t.Errorf("%s hint = %q, want it to say the row is a header", key, h)
 			}
 		})
+	}
+}
+
+// TestHeaderBlocksExpandedTabKeys pins the keys that move the preview's tabs:
+// expandedTab outlives the cursor, so a header must not move it even in the
+// layout where those keys do something.
+func TestHeaderBlocksExpandedTabKeys(t *testing.T) {
+	m, _, _ := headerFocusModel(t)
+	m.width = 160 // the side-pane layout, where these keys move tabs
+	if !m.layout().ShowSide {
+		t.Fatal("width 160 does not show the side pane: these keys would be no-ops here")
+	}
+	m = focusHeader(t, m, "c/d")
+	for _, key := range []string{"l", "h", "2"} {
+		out := pressOnStop(t, m, key)
+		if hintText(out) == "" {
+			t.Errorf("%s left no hint", key)
+		}
+		if out.expandedTab != 0 {
+			t.Errorf("%s moved the expanded tab from a header", key)
+		}
 	}
 }
 
