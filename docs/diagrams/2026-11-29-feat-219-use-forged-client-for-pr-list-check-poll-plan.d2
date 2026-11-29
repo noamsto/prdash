@@ -1,0 +1,41 @@
+direction: right
+
+ui: internal/ui {
+  list: "background reconcile\n(replace=false)"
+  ctrlr: "launch / filter switch\nctrl+r (replace=true)" {class: good}
+  poll: "pollChecksCmd"
+  held: "heldStatesCmd"
+  act: "nativeMutationFn"
+}
+
+fs: "gh.ForgedSource (new)" {
+  class: good
+  reads: "FetchPRs / Cross\nFetchChecks / FetchStates"
+  idx: "node-ID index\n+ stack memo" {shape: cylinder}
+  mut: "MutationSource\nwrappers"
+}
+
+graph: "gh.GraphSource" {
+  fallback: "same methods\n(fallback)"
+  stacks: "fetchStacks (new)" {class: good}
+  mutations: "mutations_graphql.go"
+}
+
+forged: "forged daemon" {shape: cylinder; class: good}
+github: "GitHub GraphQL" {shape: cloud}
+
+ui.list -> fs.reads: max-age default
+ui.ctrlr -> fs.reads: FreshPRSource, max-age 0 {class: good}
+ui.poll -> fs.reads: focus
+ui.held -> fs.reads: max-age 0
+ui.act -> fs.mut
+fs.reads -> forged: Search / Change {class: good; style.animated: true}
+fs.reads -> graph.fallback: unavailable, limit over 100, miss {class: warn}
+fs.reads -> graph.stacks: unmemoized or stale IDs
+fs.reads -> fs.idx: record
+fs.mut -> graph.mutations: mutate
+fs.mut -> forged: Invalidate (best-effort) {class: good}
+forged -> github: shared, batched {style.animated: true}
+graph.fallback -> github
+graph.stacks -> github
+graph.mutations -> github
