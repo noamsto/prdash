@@ -149,6 +149,9 @@ type Model struct {
 	byAuthor          bool                 // g: group the default board by author instead of Review/Mine/Others
 	repoFold          map[string]bool      // explicit per-repo fold state; every group starts expanded
 	crossPRs          []gh.PR              // other repos' open PRs the default board groups below the launch repo's
+	lastReview        []gh.PR              // the launch repo halves behind the latest sections paint, so a
+	lastReviewed      []gh.PR              // per-repo refresh of another repo repaints without refetching them
+	lastOpen          []gh.PR
 	showPicker        bool
 	pickerMode        string // "author" | "reviewer"
 	pick              picker
@@ -564,6 +567,14 @@ func (m *Model) paintIssues(is []gh.Issue, replace bool) {
 // rows are categorized like open ones; the section groups other repos' rows
 // below the launch repo's.
 func (m *Model) paintSections(review, reviewed, open, cross []gh.PR, viewer string, replace, launch bool) {
+	m.paintSectionsScoped(review, reviewed, open, cross, viewer, replace, launch, "")
+}
+
+// paintSectionsScoped is paintSections whose replace, when onlyRepo is set,
+// drops held rows and previous rows of that repo alone: every other repo's
+// held rows stay held.
+func (m *Model) paintSectionsScoped(review, reviewed, open, cross []gh.PR, viewer string, replace, launch bool, onlyRepo string) {
+	m.lastReview, m.lastReviewed, m.lastOpen = review, reviewed, open
 	num, order := m.paintAnchor(true)
 	selNums, wasHeld := m.selectedRows()
 	m.heldPageFull = len(review) >= defaultLimit || len(reviewed) >= defaultLimit || len(open) >= openListLimit || len(cross) >= crossRepoLimit
@@ -604,8 +615,19 @@ func (m *Model) paintSections(review, reviewed, open, cross []gh.PR, viewer stri
 		var prev []gh.PR
 		var prevCats map[gh.PRRef]string
 		if replace {
-			m.clearHeld()
 			m.cursorPinnedTop = false
+			if onlyRepo != "" {
+				m.clearHeldRepo(onlyRepo)
+				prevCats = map[gh.PRRef]string{}
+				for _, p := range s.prs {
+					if !strings.EqualFold(p.Repo, onlyRepo) {
+						prev = append(prev, p)
+						prevCats[p.Ref()] = s.cats[p.Ref()]
+					}
+				}
+			} else {
+				m.clearHeld()
+			}
 			if launch {
 				prevCats = map[gh.PRRef]string{}
 				for _, p := range s.prs {
@@ -1636,6 +1658,24 @@ func (m Model) issueFetchCmd(filter string, replace bool) tea.Cmd {
 	}
 }
 
+// half is one fetch's result, kept whole so the cmd can report the first
+// failure after all of them ran.
+type half struct {
+	prs []gh.PR
+	raw []byte
+	err error
+}
+
+// fetchLaunchHalves runs the launch repo's three section searches concurrently.
+func fetchLaunchHalves(src gh.PRSource, reviewF, reviewedF string) (review, reviewed, open half) {
+	var wg sync.WaitGroup
+	wg.Go(func() { review.prs, review.raw, review.err = src.FetchPRs(reviewF, defaultLimit) })
+	wg.Go(func() { reviewed.prs, reviewed.raw, reviewed.err = src.FetchPRs(reviewedF, defaultLimit) })
+	wg.Go(func() { open.prs, open.raw, open.err = src.FetchPRs("is:open", openListLimit) })
+	wg.Wait()
+	return review, reviewed, open
+}
+
 // sectionsFetchCmd fetches the thirds of the empty-default open view — the
 // review-requested search, the reviewed-by-me search (PRs GitHub drops from the
 // first search once the viewer submits a review), and the wider is:open list —
@@ -1659,31 +1699,14 @@ func (m Model) sectionsFetchCmd(replace bool) tea.Cmd {
 	reviewF := searchFor("pr", state, reviewBody)
 	reviewedF := searchFor("pr", state, reviewedBody)
 	return func() tea.Msg {
-		type half struct {
-			prs []gh.PR
-			raw []byte
-			err error
-		}
-		var review, reviewed, open, cross half
+		var cross half
 		var wg sync.WaitGroup
-		wg.Add(3)
 		if crossSrc != nil {
 			wg.Go(func() {
 				cross.prs, cross.raw, cross.err = crossSrc.FetchCrossRepoPRs(crossRepoFilter, crossRepoLimit)
 			})
 		}
-		go func() {
-			defer wg.Done()
-			review.prs, review.raw, review.err = src.FetchPRs(reviewF, defaultLimit)
-		}()
-		go func() {
-			defer wg.Done()
-			reviewed.prs, reviewed.raw, reviewed.err = src.FetchPRs(reviewedF, defaultLimit)
-		}()
-		go func() {
-			defer wg.Done()
-			open.prs, open.raw, open.err = src.FetchPRs("is:open", openListLimit)
-		}()
+		review, reviewed, open := fetchLaunchHalves(src, reviewF, reviewedF)
 		wg.Wait()
 		// Report the board filter, not the failing half's, so the handler's filter
 		// guard accepts it (see issueSectionsFetchCmd).
@@ -1703,6 +1726,101 @@ func (m Model) sectionsFetchCmd(replace bool) tea.Cmd {
 			open: open.prs, openRaw: open.raw, replace: replace,
 			cross: cross.prs, crossRaw: cross.raw, crossOK: crossSrc != nil && cross.err == nil, crossErr: cross.err}
 	}
+}
+
+// repoSectionsFetchCmd refetches one repo's rows of the default board through
+// the max-age-0 views. The launch repo reruns its three searches (the cross
+// search never contains it); any other repo reruns the cross search narrowed
+// to it. The cross search ORs repo: with its user:@me qualifier, so rows the
+// viewer neither authored nor owns are dropped here, as the full search would.
+func (m Model) repoSectionsFetchCmd(repo string) tea.Cmd {
+	state, viewer := m.state, m.viewerLogin
+	boardFilter := searchFor("pr", state, "")
+	if strings.EqualFold(repo, m.repo) {
+		src := gh.FreshPRSource(m.prSource)
+		reviewF := searchFor("pr", state, reviewBody)
+		reviewedF := searchFor("pr", state, reviewedBody)
+		return func() tea.Msg {
+			review, reviewed, open := fetchLaunchHalves(src, reviewF, reviewedF)
+			for _, h := range []half{review, reviewed, open} {
+				if h.err != nil {
+					return fetchFailedMsg{err: h.err, mode: "pr", filter: boardFilter, replace: true}
+				}
+			}
+			return sectionsFetchedMsg{state: state, replace: true, repo: repo,
+				review: review.prs, reviewed: reviewed.prs, open: open.prs}
+		}
+	}
+	crossSrc := gh.FreshCrossRepoPRSource(m.crossSource)
+	owner, _, _ := strings.Cut(repo, "/")
+	owned := strings.EqualFold(owner, viewer)
+	return func() tea.Msg {
+		prs, _, err := crossSrc.FetchCrossRepoPRs(crossRepoFilter+" repo:"+repo, crossRepoLimit)
+		if err != nil {
+			return sectionsFetchedMsg{state: state, replace: true, repo: repo, crossErr: err}
+		}
+		kept := slices.DeleteFunc(slices.Clone(prs), func(p gh.PR) bool {
+			return !strings.EqualFold(p.Repo, repo) || (!owned && p.Author.Login != viewer)
+		})
+		return sectionsFetchedMsg{state: state, replace: true, repo: repo, cross: kept, crossOK: true}
+	}
+}
+
+// refreshRepo is the repo ctrl+r refreshes alone: the repo of the cursor's row
+// or header on a default PR board that shows several repos. Anything else has
+// no repo scope to narrow to, so ctrl+r refreshes the whole board.
+func (m Model) refreshRepo() (string, bool) {
+	ps, ok := m.section.(*PRSection)
+	if !ok || !m.sectionsDefault() || m.viewerLogin == "" || m.cursor < 0 || m.cursor >= ps.Len() {
+		return "", false
+	}
+	repo := ps.repoAt(m.cursor)
+	if repo == "" || (!strings.EqualFold(repo, m.repo) && m.crossSource == nil) {
+		return "", false
+	}
+	for _, p := range ps.prs {
+		if !strings.EqualFold(p.Repo, repo) {
+			return repo, true
+		}
+	}
+	return "", false
+}
+
+// refreshRepoCmd is ctrl+r: a fresh read of the cursor's repo, else refreshCmd(true).
+func (m *Model) refreshRepoCmd() tea.Cmd {
+	repo, ok := m.refreshRepo()
+	if !ok {
+		return m.refreshCmd(true)
+	}
+	m.refreshing = true
+	return tea.Batch(m.repoSectionsFetchCmd(repo), m.startSpinner())
+}
+
+// repoSectionsFetched lands a repoSectionsFetchCmd result. It caches nothing:
+// the cache keys hold whole-board responses.
+func (m *Model) repoSectionsFetched(msg sectionsFetchedMsg) tea.Cmd {
+	if !m.sectionsDefault() || msg.state != m.state {
+		return nil
+	}
+	m.refreshing = false
+	if msg.crossErr != nil {
+		return m.hint("Other repos: " + msg.crossErr.Error())
+	}
+	review, reviewed, open := m.lastReview, m.lastReviewed, m.lastOpen
+	if strings.EqualFold(msg.repo, m.repo) {
+		review, reviewed, open = msg.review, msg.reviewed, msg.open
+	} else {
+		rest := slices.DeleteFunc(slices.Clone(m.crossPRs), func(p gh.PR) bool { return strings.EqualFold(p.Repo, msg.repo) })
+		m.crossPRs = append(rest, msg.cross...)
+	}
+	m.err = nil
+	m.loaded = true
+	m.paintSectionsScoped(review, reviewed, open, m.crossPRs, m.viewerLogin, true, false, msg.repo)
+	if m.expanded && m.section.Len() == 0 {
+		m.expanded = false
+	}
+	m.repaintActive()
+	return tea.Batch(m.warmDetailCmd(), m.reviewedDetailCmd(), m.maybeStartPoll())
 }
 
 // noRepoSectionsFetchCmd is sectionsFetchCmd outside a repo: the cross-repo
@@ -2437,6 +2555,9 @@ func (m Model) updateMsg(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, tea.Batch(m.detailCmdForCursor(), m.heldStatesCmd())
 	case sectionsFetchedMsg:
+		if msg.repo != "" {
+			return m, m.repoSectionsFetched(msg)
+		}
 		if m.cache != nil && m.noRepo() {
 			if msg.crossOK && msg.crossRaw != nil {
 				m.cache.Set(prKey(m.repo, crossRepoFilter, crossRepoLimit), msg.crossRaw)
@@ -3264,8 +3385,12 @@ func (m Model) updateMsg(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, m.cycleBoard(-1)
 		case "ctrl+r":
-			// The one refresh the user asked for by name: held rows go once its
-			// result lands. Every other refresh (post-action, CI poll) keeps them.
+			// A refresh the user asked for by name: held rows go once its result
+			// lands. Every other refresh (post-action, CI poll) keeps them.
+			return m, m.refreshRepoCmd()
+		case "ctrl+shift+r", "ctrl+shift+R", "f5":
+			// Terminals without keyboard enhancements send ctrl+shift+r as ctrl+r;
+			// F5 is the whole-board refresh that stays distinct everywhere.
 			return m, m.refreshCmd(true)
 		case "ctrl+e":
 			m.panelUnfolded = !m.panelUnfolded
@@ -4264,10 +4389,12 @@ func heldHint(example string) keyHint {
 // keyPanes is the right modal pane: what the operator can press, as against the
 // left pane's what the row is telling them.
 func (m Model) keyPanes() []legendGroup {
-	palette := legendGroup{"", []keyHint{
-		{"a", "actions", nil}, {"ctrl+e", "actions panel", nil}, {"ctrl+r", "refresh", nil},
-		{"? / F1", "legend", nil}, {"q", "quit", nil},
-	}}
+	refresh := []keyHint{{"ctrl+r", "refresh", nil}}
+	if m.mode == "pr" {
+		refresh = []keyHint{{"ctrl+r", "refresh repo", nil}, {"ctrl+shift+r / F5", "refresh all", nil}}
+	}
+	palette := legendGroup{"", slices.Concat([]keyHint{{"a", "actions", nil}, {"ctrl+e", "actions panel", nil}}, refresh,
+		[]keyHint{{"? / F1", "legend", nil}, {"q", "quit", nil}})}
 	if m.mode == "run" {
 		return []legendGroup{
 			{"navigation", []keyHint{{"↑↓/jk", "move", nil}, {"←→/hl", "job", nil}, {"⇥", "PRs/Issues/Runs", nil}}},
