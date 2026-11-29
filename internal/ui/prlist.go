@@ -1018,8 +1018,7 @@ func (m *Model) renderList() {
 		}
 		held, tag := m.heldTag(i)
 		commented := isPR && m.openPRBoard() && m.commentedByMe(ps.refAt(i))
-		// Under header focus the row beneath it is not the cursor row: the header
-		// wears the highlight, and PR-only keys are answered with a hint.
+		// Under header focus the row beneath it is not the cursor row.
 		key := rowKey{gen: m.rowGen, w: innerW, numW: numW, diffW: diffW, tktW: tktW, authorW: authorW, focused: i == m.cursor && i != hdrRow, selected: m.sel.has(i), flag: flag, held: held, tag: tag, commented: commented, compactDiff: l.CompactDiffstat, initials: l.InitialsAuthor}
 		if stop { // uncached: its counts follow the group's rows, which the row key doesn't cover
 			m.rowText[i] = renderRepoHeader(ps.repoAt(i), ps.groupStages(ps.repoAt(i)), innerW, key.focused)
@@ -3406,8 +3405,8 @@ func (m Model) updateMsg(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil // tabs/expanded view are PR-only in v1
 			}
 			if repo, hdr := m.headerRepo(); hdr {
-				// Above the ShowSide branch: the expanded tabs belong to a PR, and
-				// expandedTab outlives the cursor, so a header must not move it.
+				// The expanded tabs belong to a PR, and expandedTab outlives the
+				// cursor, so a header must not move it.
 				return m.stopHint(repo)
 			}
 			if m.layout().ShowSide {
@@ -3490,8 +3489,7 @@ func (m *Model) foldStop() (repo string, ok bool) { return m.headerRepo() }
 // headerRepo reports the repo whose group header the cursor is on, either a
 // folded group's stop or the first row of an unfolded group while header focus
 // is on it. The focus is tied to the index it was earned on, so a cursor move
-// that skips the clears (a restore, a jump) drops it instead of re-arming it
-// where the highlight and `enter` would disagree with what the user pressed.
+// that skips the clears (a restore, a jump) drops it rather than re-arming it.
 func (m *Model) headerRepo() (repo string, ok bool) {
 	ps, isPR := m.section.(*PRSection)
 	if !isPR || m.mode != "pr" || m.cursor < 0 || m.cursor >= ps.Len() {
@@ -3517,7 +3515,6 @@ func (m Model) headerHint(repo string) string {
 
 // headerKeys is what a focused group header answers to: the worktree switch (or
 // the unfold of a folded group) and the fold, which the launch group never has.
-// The footer bar and the actions panel both read it, so the two can't drift.
 func (m Model) headerKeys(repo string) (enter, fold string) {
 	ps, ok := m.section.(*PRSection)
 	switch {
@@ -4616,7 +4613,6 @@ func batchCapable(a action.Action) bool {
 // (the single-only ones act on the cursor, not the selection, so they'd mislead).
 func (m Model) actionHints() (label string, hints []keyHint) {
 	if repo, hdr := m.headerRepo(); hdr {
-		// The panel would otherwise advertise ten keys this row refuses.
 		enter, fold := m.headerKeys(repo)
 		hs := []keyHint{{"↵", enter, nil}}
 		if fold != "" {
@@ -4715,7 +4711,7 @@ func (m Model) statusBar() string {
 	keep := func(k, desc string) statusCell { return statusCell{hint(k, desc), shedNever} }
 
 	// On a group header the bar carries that row's own keys and nothing that
-	// operates on a PR: no recommended action, no expand, no batch select.
+	// operates on a PR.
 	hdrRepo, hdr := m.headerRepo()
 	cells := []statusCell{}
 	if hdr {

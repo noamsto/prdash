@@ -83,9 +83,8 @@ const defaultBranchShortcut = "^"
 // worktree, through the same exits-TUI handoff `enter` uses on a PR row. It
 // skips the row path's pre-flight because a literal `^` is not a branch name the
 // pre-flight can resolve to a worktree path: it would answer "no collision"
-// whatever the tree looks like, so the check would be a no-op dressed as one.
-// worktrunk's own refusal is the guard, and it surfaces in the shell after the
-// board closes — the one way this path is worse than switching a PR row.
+// whatever the tree looks like. worktrunk's own refusal is the guard, and it
+// surfaces in the shell after the board closes.
 func (m *Model) switchRepoSession(repo string) tea.Cmd {
 	dir, err := m.checkoutDir(repo)
 	if err != nil {

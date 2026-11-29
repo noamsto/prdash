@@ -356,9 +356,8 @@ func (m Model) groupSummary(ps *PRSection, w int) (head, body string) {
 }
 
 // headerActionHint is the preview's one line on what a focused group header
-// answers to, worded for what it promises: a folded one wants unfolding, an open
-// one offers the session switch (which a repo with no local checkout answers
-// with the checkout notice) and the fold, which the launch group never has.
+// answers to: a folded one wants unfolding, an open one offers the session
+// switch and the fold, which the launch group never has.
 func (m Model) headerActionHint(repo string) string {
 	if ps, ok := m.section.(*PRSection); ok && ps.isFolded(repo) {
 		return "e to unfold"
