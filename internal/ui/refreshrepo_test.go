@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -277,6 +279,68 @@ func TestCtrlRFallsBackToFullRefresh(t *testing.T) {
 			t.Error("issues board has a repo scope")
 		}
 	})
+}
+
+func TestCtrlRRepoFetchFailureLeavesTheBoardIntact(t *testing.T) {
+	t.Run("launch repo", func(t *testing.T) {
+		m, src := repoRefreshBoard(t, &fakeCrossSource{})
+		src.script = []scriptedFetch{{err: errors.New("search down")}}
+		cursorOnRepo(t, &m, launchRepo)
+		layout, held := boardLayout(m), maps.Clone(m.held)
+
+		m = landRepoRefresh(t, m, keyMsg("ctrl+r"))
+
+		if m.refreshing {
+			t.Error("refreshing still set after the failed fetch")
+		}
+		if m.err == nil || !strings.Contains(m.err.Error(), "search down") {
+			t.Errorf("err = %v, want the fetch error", m.err)
+		}
+		if got := boardLayout(m); !slices.Equal(got, layout) {
+			t.Errorf("layout = %v, want unchanged %v", got, layout)
+		}
+		if !maps.Equal(m.held, held) {
+			t.Errorf("held = %v, want unchanged %v", m.held, held)
+		}
+	})
+	t.Run("foreign repo", func(t *testing.T) {
+		cross := &fakeCrossSource{err: errors.New("search down")}
+		m, _ := repoRefreshBoard(t, cross)
+		cursorOnRepo(t, &m, "c/d")
+		layout, held := boardLayout(m), maps.Clone(m.held)
+
+		m = landRepoRefresh(t, m, keyMsg("ctrl+r"))
+
+		if m.refreshing {
+			t.Error("refreshing still set after the failed fetch")
+		}
+		if m.actionStatus == nil || !strings.Contains(m.actionStatus.fail, "Other repos: search down") {
+			t.Errorf("status = %+v, want the Other repos hint", m.actionStatus)
+		}
+		if got := boardLayout(m); !slices.Equal(got, layout) {
+			t.Errorf("layout = %v, want unchanged %v", got, layout)
+		}
+		if !maps.Equal(m.held, held) {
+			t.Errorf("held = %v, want unchanged %v", m.held, held)
+		}
+	})
+}
+
+func TestCtrlROnIssuesBoardRunsTheFullIssueRefresh(t *testing.T) {
+	fs := &fakeIssueSource{issues: []gh.Issue{{Number: 3, Title: "x"}}}
+	m := issueSourceModel(t)
+	m.SetIssueSource(fs)
+	m.mode = "issue"
+	m.section = NewIssueSection(m.filter)
+	if !m.issueSectionsDefault() {
+		t.Fatal("setup: not on the default issues board")
+	}
+
+	landRepoRefresh(t, m, keyMsg("ctrl+r"))
+
+	if len(fs.calls) != 3 {
+		t.Errorf("issue fetches = %d, want the 3 default-board searches", len(fs.calls))
+	}
 }
 
 func TestLegendListsBothRefreshKeys(t *testing.T) {
