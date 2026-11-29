@@ -2,24 +2,38 @@
 # index moves, and enter on a focused header switches that repo's session.
 title: |
   #221 header focus overlays the cursor; enter switches the repo's session
+|
 shape: rectangle
 
-step: "stepCursor (new, prlist.go)" -> hdr: "j/k stop on a header"
-hdr: "Model.hdrRepo (new)" -> focus: "headerRepo()"
+step: "stepCursor (new, prlist.go)"
+hdr: "Model.hdrRepo + hdrAt (new)"
 focus: "headerRepo() = stop OR hdrRepo row"
+guard: "foldStop() wrapper"
+hint: "headerHint: pick a PR first"
+bar: "statusBar + actionHints + preview (new)"
+enter: "enter"
+fold: "e -> toggleFold"
+clear: "applyFilter / moveCursor / toggleFold clear hdrRepo"
 
-focus -> guard: "foldStop() wrapper"
-guard: "every PR-only key guard" -> hint: "headerHint: pick a PR first"
-focus -> preview: "previewParts -> groupSummary + switch hint"
-focus -> footer: "statusBar: enter session, e fold"
-focus -> render: "renderList: header highlighted, row unfocused"
+step -> hdr: "j/k stop on a header"
+hdr -> focus
+focus -> guard
+guard -> hint: "a, R, space, V, p, t, C, O, b, x"
+focus -> bar: "header keys, not PR keys"
+focus -> enter
+enter -> fold: "folded group"
+enter -> preflight: "unfolded header"
 
-step -> rows: "isHeaderStart (new, section.go)"
-rows: "group's first row keeps its shown index"
+preflight: "PreflightSwitch (unchanged)"
+wt: "wt -C <checkout> switch ^"
+file: "PRDASH_ACTION_FILE"
+og: "tmux-og: handoff + shell + wt switch"
+notice: "notice (no checkout)"
 
-enter: "enter on a header" -> sw: "switchRepoSession (new, actions.go)"
-sw -> co: "checkoutDir(repo)"
-co -> q: "queueExit(enter, [wt switch ^])"
-q -> handoff: "AppendHandoff / pendingExec"
-co -> notice: "no checkout -> switchNotice"
-folded: "enter on a folded stop" -> unfold: "toggleFold (unfold path same; now clears hdrRepo)"
+preflight -> wt: "no collision"
+wt -> file: "queueExit"
+file -> og: "kind pr, target ^"
+preflight -> notice: "collision"
+
+fold -> clear
+clear -> focus: "symmetric walk, no shown index moves"
