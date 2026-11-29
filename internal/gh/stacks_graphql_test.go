@@ -28,6 +28,25 @@ func TestFetchStacks(t *testing.T) {
 		}
 	})
 
+	t.Run("baseRefName is sanitized like mapPR does", func(t *testing.T) {
+		const dirty = "ma\x1b[31min\u009b2J\x07"
+		src := serveBody(t, `{"data":{"r0":{
+			"pr7":{"stack":{"number":3,"size":2,"baseRefName":"`+`ma\u001b[31min\u009b2J\u0007`+`"},"stackEntry":{"position":2}}
+		}}}`)
+		got, err := src.fetchStacks(refsOf("a/x", 7))
+		if err != nil {
+			t.Fatalf("fetchStacks: %v", err)
+		}
+		want := &PRStack{BaseRefName: dirty}
+		sanitize(want)
+		if want.BaseRefName == dirty {
+			t.Fatal("fixture is not dirty")
+		}
+		if g := got[PRRef{"a/x", 7}].Stack.BaseRefName; g != want.BaseRefName {
+			t.Errorf("BaseRefName = %q, want %q", g, want.BaseRefName)
+		}
+	})
+
 	t.Run("HTTP failure is an error", func(t *testing.T) {
 		src := batchServer(t, func(batchReq) (int, string) { return http.StatusBadGateway, "bad gateway" })
 		if _, err := src.fetchStacks(refsOf("a/x", 7)); err == nil {

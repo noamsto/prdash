@@ -412,6 +412,33 @@ func TestForgedNoDaemonFallsBackForLists(t *testing.T) {
 	}
 }
 
+func TestForgedDaemonHTTPErrorFallsBackForLists(t *testing.T) {
+	for _, status := range []int{http.StatusInternalServerError, http.StatusBadRequest} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			g, _ := fakeGitHub(t, ghServes(pr7, pr8))
+			fc, dl := fakeDaemon(t, fakeHandlers{search: func(w http.ResponseWriter, _ *http.Request) {
+				http.Error(w, `{"error":"boom"}`, status)
+			}})
+			src := NewForgedSource(g, fc)
+
+			want, wantRaw, err := g.FetchPRs("is:open", 20)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, raw, err := src.FetchPRs("is:open", 20)
+			if err != nil {
+				t.Fatalf("FetchPRs: %v", err)
+			}
+			if n := len(dl.calls("/v1/search")); n != 1 {
+				t.Errorf("search calls = %d, want 1", n)
+			}
+			if !reflect.DeepEqual(got, want) || !bytes.Equal(raw, wantRaw) {
+				t.Errorf("FetchPRs = %+v, want GraphSource's %+v", got, want)
+			}
+		})
+	}
+}
+
 func TestForgedFetchPRsReadsDaemon(t *testing.T) {
 	g, ghl := fakeGitHub(t, ghServes(pr7, pr8, pr9))
 	fc, dl := fakeDaemon(t, fakeHandlers{search: func(w http.ResponseWriter, _ *http.Request) {

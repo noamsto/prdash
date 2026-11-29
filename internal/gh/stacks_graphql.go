@@ -37,6 +37,7 @@ func (s GraphSource) fetchStacks(refs []PRRef) (map[PRRef]stackFacts, error) {
 		if ql.StackEntry != nil {
 			f.Position = ql.StackEntry.Position
 		}
+		sanitize(&f)
 		out[ref] = f
 		return nil
 	})
