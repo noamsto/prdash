@@ -764,6 +764,39 @@ func TestForgedFetchChecksPartialFallsBackPerRef(t *testing.T) {
 	}
 }
 
+func TestForgedFetchChecksOmittedFallsBackToGraphSource(t *testing.T) {
+	c7, c8 := pr7.change(), pr8.change()
+	c7.Checks.Runs = []forge.CheckRun{{Kind: "check", Name: "build", Status: "in_progress"}}
+	c8.Checks = forge.Checks{Omitted: true, Runs: []forge.CheckRun{{Kind: "check", Name: "stale", Status: "completed", Conclusion: "success"}}}
+	g, ghl := fakeGitHub(t, func(r ghReq) (int, string) {
+		return http.StatusOK, aliasedBody(r, func(PRRef) string {
+			return `{"commits":{"nodes":[{"commit":{"statusCheckRollup":{"contexts":{"nodes":[` +
+				`{"__typename":"StatusContext","context":"ci/gh","state":"SUCCESS","targetUrl":""}]}}}}]}}`
+		})
+	})
+	fc, _ := fakeDaemon(t, fakeHandlers{change: func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("number") == "8" {
+			serveChanges(w, c8)
+			return
+		}
+		serveChangesFor(w, r, c7)
+	}})
+
+	got, err := NewForgedSource(g, fc).FetchChecks([]PRRef{pr7.ref(), pr8.ref()})
+	if err != nil {
+		t.Fatalf("FetchChecks: %v", err)
+	}
+	if !reflect.DeepEqual(got[pr7.ref()], mapForgedChecks(c7.Checks.Runs)) {
+		t.Errorf("ref 7 = %+v, want the daemon's", got[pr7.ref()])
+	}
+	if c := got[pr8.ref()]; len(c) != 1 || c[0].Context != "ci/gh" {
+		t.Errorf("ref 8 = %+v, want GitHub's, not the omitted daemon rollup", c)
+	}
+	if refs := ghl.refs("checks"); !slices.Equal(refs, []PRRef{pr8.ref()}) {
+		t.Errorf("GitHub check refs = %v, want only #8", refs)
+	}
+}
+
 func TestForgedFetchStatesReadsFreshFromDaemon(t *testing.T) {
 	merged := fxT0.Add(3 * time.Hour)
 	g, ghl := fakeGitHub(t, ghServes())

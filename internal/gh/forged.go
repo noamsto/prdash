@@ -38,6 +38,8 @@ type ForgedSource struct {
 
 var errNoCache = errors.New("forged: no cached read for this request")
 
+var errChecksOmitted = errors.New("forged: checks not fetched")
+
 type forgedIndex struct {
 	mu    sync.Mutex
 	byID  map[string]PRRef      // node ID → ref, from every list served
@@ -215,6 +217,10 @@ func (s ForgedSource) FetchChecks(refs []PRRef) (map[PRRef][]Check, error) {
 		c, err := s.change(ctx, ref, o)
 		if err != nil {
 			return err
+		}
+		// Omitted means not fetched, not "no checks": storing its empty rollup would blank the row's CI.
+		if c.Checks.Omitted {
+			return errChecksOmitted
 		}
 		mu.Lock()
 		out[ref] = mapForgedChecks(c.Checks.Runs)
