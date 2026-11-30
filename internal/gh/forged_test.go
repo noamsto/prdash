@@ -968,3 +968,96 @@ func TestForgedFreshViews(t *testing.T) {
 		t.Errorf("GraphSource must pass through unchanged, got %T", got)
 	}
 }
+
+func TestForgedCachedViewsNeverFallBack(t *testing.T) {
+	t.Run("dead daemon returns the error", func(t *testing.T) {
+		g, ghl := fakeGitHub(t, ghServes(pr7, pr8))
+		src := NewForgedSource(g, deadClient(t))
+		cp, ok := CachedPRSource(src)
+		if !ok {
+			t.Fatal("CachedPRSource: ok = false")
+		}
+		cx, ok := CachedCrossRepoPRSource(src)
+		if !ok {
+			t.Fatal("CachedCrossRepoPRSource: ok = false")
+		}
+		if _, _, err := cp.FetchPRs("is:open", 20); err == nil {
+			t.Error("FetchPRs: want error")
+		}
+		if _, _, err := cx.FetchCrossRepoPRs("is:open", 20); err == nil {
+			t.Error("FetchCrossRepoPRs: want error")
+		}
+		if n := ghl.count("list"); n != 0 {
+			t.Errorf("GitHub list requests = %d, want 0", n)
+		}
+	})
+
+	t.Run("live daemon rows with the default max_age", func(t *testing.T) {
+		g, ghl := fakeGitHub(t, ghServes(pr7))
+		fc, dl := fakeDaemon(t, fakeHandlers{search: func(w http.ResponseWriter, _ *http.Request) {
+			serveChanges(w, pr7.change())
+		}})
+		src := NewForgedSource(g, fc)
+		cp, _ := CachedPRSource(src)
+		cx, _ := CachedCrossRepoPRSource(src)
+		got, _, err := cp.FetchPRs("is:open", 20)
+		if err != nil {
+			t.Fatalf("FetchPRs: %v", err)
+		}
+		if want := []PR{pr7.want()}; !reflect.DeepEqual(got, want) {
+			t.Errorf("rows = %+v, want %+v", got, want)
+		}
+		if _, _, err := cx.FetchCrossRepoPRs("is:open", 20); err != nil {
+			t.Fatalf("FetchCrossRepoPRs: %v", err)
+		}
+		searches := dl.calls("/v1/search")
+		if len(searches) != 3 {
+			t.Fatalf("search calls = %d, want 3", len(searches))
+		}
+		for _, c := range searches {
+			if c.Query.Has("max_age") {
+				t.Errorf("cached read sent max_age=%q, want daemon default", c.Query.Get("max_age"))
+			}
+		}
+		if n := ghl.count("list"); n != 0 {
+			t.Errorf("GitHub list requests = %d, want 0", n)
+		}
+	})
+
+	t.Run("over the search cap returns errNoCache", func(t *testing.T) {
+		g, ghl := fakeGitHub(t, ghServes(pr7))
+		fc, dl := fakeDaemon(t, fakeHandlers{})
+		src := NewForgedSource(g, fc)
+		cp, _ := CachedPRSource(src)
+		cx, _ := CachedCrossRepoPRSource(src)
+		if _, _, err := cp.FetchPRs("is:open", forgedSearchMax+1); !errors.Is(err, errNoCache) {
+			t.Errorf("FetchPRs err = %v, want errNoCache", err)
+		}
+		if _, _, err := cx.FetchCrossRepoPRs("is:open", forgedSearchMax+1); !errors.Is(err, errNoCache) {
+			t.Errorf("FetchCrossRepoPRs err = %v, want errNoCache", err)
+		}
+		if n := len(dl.calls("/v1/search")); n != 0 {
+			t.Errorf("search calls = %d, want 0", n)
+		}
+		if n := ghl.count("list"); n != 0 {
+			t.Errorf("GitHub list requests = %d, want 0", n)
+		}
+	})
+}
+
+func TestForgedCachedViewsOnlyForForgedSources(t *testing.T) {
+	g, _ := fakeGitHub(t, ghServes(pr7))
+	if v, ok := CachedPRSource(g); ok || v != nil {
+		t.Errorf("CachedPRSource(GraphSource) = %v, %v, want nil, false", v, ok)
+	}
+	if v, ok := CachedCrossRepoPRSource(g); ok || v != nil {
+		t.Errorf("CachedCrossRepoPRSource(GraphSource) = %v, %v, want nil, false", v, ok)
+	}
+	src := NewForgedSource(g, deadClient(t))
+	if _, ok := CachedPRSource(src); !ok {
+		t.Error("CachedPRSource(ForgedSource): ok = false")
+	}
+	if _, ok := CachedCrossRepoPRSource(src); !ok {
+		t.Error("CachedCrossRepoPRSource(ForgedSource): ok = false")
+	}
+}

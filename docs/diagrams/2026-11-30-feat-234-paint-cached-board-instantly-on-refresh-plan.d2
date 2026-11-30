@@ -1,0 +1,27 @@
+direction: right
+
+key: "ctrl+r / f5 / header r" { shape: oval }
+refresh: "refreshCmd(true)\nheaderRefreshCmd\nprlist.go"
+gate: "cachedListCmd gate\nCachedPRSource ok?" { style.stroke: "#2a7" }
+cachedcmd: "asCached(read=cached)\nseq N" { style.stroke: "#2a7" }
+freshcmd: "withSeq(read=fresh)\nseq N"
+cacheonly: "forged daemon\ncache-only view\nno GraphSource fallback" { style.stroke: "#2a7" }
+fresh: "forged daemon\nmax-age 0\n(GitHub ~2s)"
+cachedmsg: "cached msg\n(replace=false)" { style.stroke: "#2a7" }
+freshmsg: "fresh msg\n(replace=true)"
+accept: "acceptCached(seq)\nseq == cachedSeq" { style.stroke: "#2a7" }
+cachedpaint: "paint non-replace\nrefreshing stays true\nfetchErr untouched" { style.stroke: "#2a7" }
+freshpaint: "paint replace\nclearHeld, refreshing=false\nnoteFresh -> cachedSeq=0"
+
+key -> refresh
+refresh -> gate
+gate -> cachedcmd: "forged only"
+refresh -> freshcmd
+cachedcmd -> cacheonly: "~3ms"
+freshcmd -> fresh
+cacheonly -> cachedmsg
+fresh -> freshmsg
+cachedmsg -> accept
+accept -> cachedpaint: "fresh not landed"
+freshmsg -> freshpaint
+freshmsg -> accept: "zeroes cachedSeq,\nlate cached dropped" { style.stroke-dash: 3 }

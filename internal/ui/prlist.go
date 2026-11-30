@@ -130,6 +130,8 @@ type Model struct {
 	loaded            bool                 // first live fetch has returned; distinguishes empty from loading
 	emptyNotice       string               // overrides the empty-board hint (e.g. issues disabled on this repo)
 	refreshing        bool                 // a list fetch for the current filter is in flight
+	refreshSeq        int                  // bumped per by-name refresh that also reads the daemon's cache
+	cachedSeq         int                  // the refreshSeq whose cached paint may still land; 0 when none is pending
 	spinning          bool                 // the refresh spinner tick loop is running
 	spinnerFrame      int                  // advancing index into spinnerFrames
 	polling           bool                 // the live-checks poll tick loop is running
@@ -1652,10 +1654,12 @@ func (m *Model) Hydrate() {
 // through any shared cache (gh.FreshPRSource); a background reconcile accepts
 // the cache's answer.
 func (m Model) fetchCmd(filter string, replace bool) tea.Cmd {
-	src := m.prSource
-	if replace {
-		src = gh.FreshPRSource(src)
-	}
+	return m.fetchCmdMode(filter, modeFor(replace))
+}
+
+func (m Model) fetchCmdMode(filter string, mode readMode) tea.Cmd {
+	src := m.prSourceFor(mode)
+	replace := mode == readFresh
 	return func() tea.Msg {
 		prs, raw, err := src.FetchPRs(filter, defaultLimit)
 		if err != nil {
@@ -1703,18 +1707,19 @@ func fetchLaunchHalves(src gh.PRSource, reviewF, reviewedF string) (review, revi
 // they're independent, so wall-clock is the slowest of them, not their sum.
 // replace rides onto sectionsFetchedMsg.replace; see fetchCmd.
 func (m Model) sectionsFetchCmd(replace bool) tea.Cmd {
+	return m.sectionsFetchCmdMode(modeFor(replace))
+}
+
+func (m Model) sectionsFetchCmdMode(mode readMode) tea.Cmd {
 	if m.noRepo() {
-		return m.noRepoSectionsFetchCmd(replace)
+		return m.noRepoSectionsFetchCmdMode(mode)
 	}
-	src := m.prSource
+	src := m.prSourceFor(mode)
+	replace := mode == readFresh
 	state := m.state
-	crossSrc := m.crossSource
-	if state != "open" {
-		crossSrc = nil
-	}
-	if replace {
-		src = gh.FreshPRSource(src)
-		crossSrc = gh.FreshCrossRepoPRSource(crossSrc)
+	var crossSrc gh.CrossRepoPRSource
+	if state == "open" {
+		crossSrc = m.crossSourceFor(mode)
 	}
 	reviewF := searchFor("pr", state, reviewBody)
 	reviewedF := searchFor("pr", state, reviewedBody)
@@ -1754,35 +1759,40 @@ func (m Model) sectionsFetchCmd(replace bool) tea.Cmd {
 // to it. The cross search ORs repo: with its user:@me qualifier, so rows the
 // viewer neither authored nor owns are dropped here, as the full search would.
 func (m Model) repoSectionsFetchCmd(repo string) tea.Cmd {
+	return m.repoSectionsFetchCmdMode(repo, readFresh)
+}
+
+func (m Model) repoSectionsFetchCmdMode(repo string, mode readMode) tea.Cmd {
 	state, viewer := m.state, m.viewerLogin
 	boardFilter := searchFor("pr", state, "")
+	replace := mode == readFresh
 	if strings.EqualFold(repo, m.repo) {
-		src := gh.FreshPRSource(m.prSource)
+		src := m.prSourceFor(mode)
 		reviewF := searchFor("pr", state, reviewBody)
 		reviewedF := searchFor("pr", state, reviewedBody)
 		return func() tea.Msg {
 			review, reviewed, open := fetchLaunchHalves(src, reviewF, reviewedF)
 			for _, h := range []half{review, reviewed, open} {
 				if h.err != nil {
-					return fetchFailedMsg{err: h.err, mode: "pr", filter: boardFilter, replace: true}
+					return fetchFailedMsg{err: h.err, mode: "pr", filter: boardFilter, replace: replace}
 				}
 			}
-			return sectionsFetchedMsg{state: state, replace: true, repo: repo,
+			return sectionsFetchedMsg{state: state, replace: replace, repo: repo,
 				review: review.prs, reviewed: reviewed.prs, open: open.prs}
 		}
 	}
-	crossSrc := gh.FreshCrossRepoPRSource(m.crossSource)
+	crossSrc := m.crossSourceFor(mode)
 	owner, _, _ := strings.Cut(repo, "/")
 	owned := strings.EqualFold(owner, viewer)
 	return func() tea.Msg {
 		prs, _, err := crossSrc.FetchCrossRepoPRs(crossRepoFilter+" repo:"+repo, crossRepoLimit)
 		if err != nil {
-			return sectionsFetchedMsg{state: state, replace: true, repo: repo, crossErr: err}
+			return sectionsFetchedMsg{state: state, replace: replace, repo: repo, crossErr: err}
 		}
 		kept := slices.DeleteFunc(slices.Clone(prs), func(p gh.PR) bool {
 			return !strings.EqualFold(p.Repo, repo) || (!owned && p.Author.Login != viewer)
 		})
-		return sectionsFetchedMsg{state: state, replace: true, repo: repo, cross: kept, crossOK: true}
+		return sectionsFetchedMsg{state: state, replace: replace, repo: repo, cross: kept, crossOK: true}
 	}
 }
 
@@ -1813,16 +1823,44 @@ func (m *Model) headerRefreshCmd() tea.Cmd {
 		return m.refreshCmd(true)
 	}
 	m.refreshing = true
-	return tea.Batch(m.repoSectionsFetchCmd(repo), m.startSpinner())
+	fresh := m.repoSectionsFetchCmd(repo)
+	cached := m.cachedRepoSectionsCmd(repo)
+	if cached == nil {
+		return tea.Batch(fresh, m.startSpinner())
+	}
+	seq := m.nextRefreshSeq()
+	return tea.Batch(asCached(cached, seq), withSeq(fresh, seq), m.startSpinner())
+}
+
+// cachedRepoSectionsCmd is the cache-only read of one repo's rows; nil when the
+// source that read needs is not backed by the daemon.
+func (m Model) cachedRepoSectionsCmd(repo string) tea.Cmd {
+	if strings.EqualFold(repo, m.repo) {
+		if _, ok := gh.CachedPRSource(m.prSource); !ok {
+			return nil
+		}
+	} else if _, ok := gh.CachedCrossRepoPRSource(m.crossSource); !ok {
+		return nil
+	}
+	return m.repoSectionsFetchCmdMode(repo, readCached)
 }
 
 // repoSectionsFetched lands a repoSectionsFetchCmd result. It caches nothing:
 // the cache keys hold whole-board responses.
 func (m *Model) repoSectionsFetched(msg sectionsFetchedMsg) tea.Cmd {
+	if msg.cached {
+		if !m.acceptCached(msg.seq) {
+			return nil
+		}
+	} else {
+		m.noteFresh(msg.seq)
+	}
 	if !m.sectionsDefault() || msg.state != m.state {
 		return nil
 	}
-	m.refreshing = false
+	if !msg.cached {
+		m.refreshing = false
+	}
 	if msg.crossErr != nil {
 		return m.hint("Other repos: " + msg.crossErr.Error())
 	}
@@ -1835,10 +1873,14 @@ func (m *Model) repoSectionsFetched(msg sectionsFetchedMsg) tea.Cmd {
 	}
 	// A cross-repo refresh must not clear the launch repo's failure: its rows still predate it.
 	if strings.EqualFold(msg.repo, m.repo) {
-		m.clearFetchErr()
+		if msg.cached {
+			m.err = nil
+		} else {
+			m.clearFetchErr()
+		}
 	}
 	m.loaded = true
-	m.paintSectionsScoped(review, reviewed, open, m.crossPRs, m.viewerLogin, true, false, msg.repo)
+	m.paintSectionsScoped(review, reviewed, open, m.crossPRs, m.viewerLogin, !msg.cached, false, msg.repo)
 	if m.expanded && m.section.Len() == 0 {
 		m.expanded = false
 	}
@@ -1850,10 +1892,12 @@ func (m *Model) repoSectionsFetched(msg sectionsFetchedMsg) tea.Cmd {
 // search is the whole board, so its failure is the board error rather than a
 // hint, and a missing cross source lands an empty board.
 func (m Model) noRepoSectionsFetchCmd(replace bool) tea.Cmd {
-	crossSrc := m.crossSource
-	if replace {
-		crossSrc = gh.FreshCrossRepoPRSource(crossSrc)
-	}
+	return m.noRepoSectionsFetchCmdMode(modeFor(replace))
+}
+
+func (m Model) noRepoSectionsFetchCmdMode(mode readMode) tea.Cmd {
+	crossSrc := m.crossSourceFor(mode)
+	replace := mode == readFresh
 	state := m.state
 	return func() tea.Msg {
 		if crossSrc == nil {
@@ -2215,6 +2259,139 @@ func (m Model) listFetchCmd(replace bool) tea.Cmd {
 	return fetch
 }
 
+// readMode picks which view of the sources a fetch reads through.
+type readMode int
+
+const (
+	readDefault readMode = iota // the cache's answer, falling back to GitHub
+	readFresh                   // through any shared cache (gh.FreshPRSource)
+	readCached                  // the daemon's default-max-age answer; never prdash's GraphSource fallback
+)
+
+func modeFor(replace bool) readMode {
+	if replace {
+		return readFresh
+	}
+	return readDefault
+}
+
+func (m Model) prSourceFor(mode readMode) gh.PRSource {
+	switch mode {
+	case readFresh:
+		return gh.FreshPRSource(m.prSource)
+	case readCached:
+		src, _ := gh.CachedPRSource(m.prSource)
+		return src
+	case readDefault:
+	}
+	return m.prSource
+}
+
+func (m Model) crossSourceFor(mode readMode) gh.CrossRepoPRSource {
+	switch mode {
+	case readFresh:
+		return gh.FreshCrossRepoPRSource(m.crossSource)
+	case readCached:
+		src, _ := gh.CachedCrossRepoPRSource(m.crossSource)
+		return src
+	case readDefault:
+	}
+	return m.crossSource
+}
+
+func (m *Model) nextRefreshSeq() int {
+	m.refreshSeq++
+	m.cachedSeq = m.refreshSeq
+	return m.refreshSeq
+}
+
+// acceptCached reports whether a cached result may still paint: seq 0 never
+// matches because cachedSeq == 0 means no cached paint is pending.
+func (m Model) acceptCached(seq int) bool {
+	return seq != 0 && seq == m.cachedSeq && m.mode == "pr"
+}
+
+// noteFresh retires the pending cached paint once its fresh result lands.
+func (m *Model) noteFresh(seq int) {
+	if seq != 0 && seq == m.cachedSeq {
+		m.cachedSeq = 0
+	}
+}
+
+// withSeq stamps a by-name refresh's fresh result with its seq.
+func withSeq(cmd tea.Cmd, seq int) tea.Cmd {
+	return func() tea.Msg {
+		switch msg := cmd().(type) {
+		case prsFetchedMsg:
+			msg.seq = seq
+			return msg
+		case sectionsFetchedMsg:
+			msg.seq = seq
+			return msg
+		case fetchFailedMsg:
+			msg.seq = seq
+			return msg
+		default:
+			return msg
+		}
+	}
+}
+
+// asCached marks a cache-only read's result as cached. It keeps the raw bytes
+// off the message so a cached answer never reaches the disk cache, and
+// swallows failures: the fresh read owns error surfacing.
+func asCached(cmd tea.Cmd, seq int) tea.Cmd {
+	return func() tea.Msg {
+		switch msg := cmd().(type) {
+		case prsFetchedMsg:
+			msg.cached, msg.seq, msg.raw = true, seq, nil
+			return msg
+		case sectionsFetchedMsg:
+			if msg.repo != "" && msg.crossErr != nil {
+				return nil
+			}
+			msg.cached, msg.seq = true, seq
+			msg.reviewRaw, msg.reviewedRaw, msg.openRaw, msg.crossRaw = nil, nil, nil, nil
+			return msg
+		}
+		return nil
+	}
+}
+
+// landCachedPRs paints the daemon's cached flat list ahead of the fresh read.
+// It leaves refreshing and the stale marker to the fresh result.
+func (m *Model) landCachedPRs(msg prsFetchedMsg) tea.Cmd {
+	if !m.acceptCached(msg.seq) || msg.filter != m.filter {
+		return nil
+	}
+	m.err = nil
+	m.loaded = true
+	m.paintPRs(msg.prs, false)
+	if m.expanded && m.section.Len() == 0 {
+		m.expanded = false
+	}
+	m.repaintActive()
+	return tea.Batch(m.warmDetailCmd(), m.maybeStartPoll())
+}
+
+// landCachedSections is landCachedPRs for the sections board.
+func (m *Model) landCachedSections(msg sectionsFetchedMsg) tea.Cmd {
+	if !m.acceptCached(msg.seq) || !m.sectionsDefault() || msg.state != m.state {
+		return nil
+	}
+	if msg.crossOK {
+		m.crossPRs = msg.cross
+	}
+	m.err = nil
+	m.loaded = true
+	m.paintSections(msg.review, msg.reviewed, msg.open, m.crossPRs, m.viewerLogin, false, false)
+	if m.expanded && m.section.Len() == 0 {
+		m.expanded = false
+	}
+	m.repaintActive()
+	return tea.Batch(m.warmDetailCmd(), m.reviewedDetailCmd(), m.maybeStartPoll())
+}
+
 // refreshCmd reconciles the current view: replace true is a requested replace
 // (ctrl+r), replace false an unrequested background reconcile (post-action,
 // CI poll, delayedRefreshMsg) that must not drop held rows.
@@ -2231,7 +2408,37 @@ func (m *Model) refreshCmd(replace bool) tea.Cmd {
 		}
 		return tea.Batch(fetch, m.startSpinner())
 	}
-	return tea.Batch(m.listFetchCmd(replace), m.startSpinner())
+	fetch := m.listFetchCmd(replace)
+	if !replace {
+		return tea.Batch(fetch, m.startSpinner())
+	}
+	cached := m.cachedListCmd()
+	if cached == nil {
+		return tea.Batch(fetch, m.startSpinner())
+	}
+	seq := m.nextRefreshSeq()
+	return tea.Batch(asCached(cached, seq), withSeq(fetch, seq), m.startSpinner())
+}
+
+// cachedListCmd is the cache-only read of the current PR board; nil when a
+// source it needs is not backed by the daemon.
+func (m Model) cachedListCmd() tea.Cmd {
+	switch {
+	case !m.sectionsDefault():
+		if _, ok := gh.CachedPRSource(m.prSource); !ok {
+			return nil
+		}
+		return m.fetchCmdMode(m.filter, readCached)
+	case m.noRepo():
+		if _, ok := gh.CachedCrossRepoPRSource(m.crossSource); !ok {
+			return nil
+		}
+	default:
+		if _, ok := gh.CachedPRSource(m.prSource); !ok {
+			return nil
+		}
+	}
+	return m.sectionsFetchCmdMode(readCached)
 }
 
 // switchToFilter repoints the model at m.filter: it paints cached rows instantly
@@ -2239,6 +2446,7 @@ func (m *Model) refreshCmd(replace bool) tea.Cmd {
 // the live fetch to reconcile. The previous preset's rows are dropped before
 // hydrating, so they are neither held nor used as a cursor anchor.
 func (m *Model) switchToFilter() tea.Cmd {
+	m.cachedSeq = 0
 	m.cursor = 0
 	m.cursorPinnedTop = true
 	m.sel.clear()
@@ -2565,6 +2773,10 @@ func (m Model) updateMsg(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.previewScrollBy(msg.delta)
 		return m, nil
 	case prsFetchedMsg:
+		if msg.cached {
+			return m, m.landCachedPRs(msg)
+		}
+		m.noteFresh(msg.seq)
 		if m.cache != nil && msg.raw != nil {
 			m.cache.Set(prKey(m.repo, msg.filter, defaultLimit), msg.raw)
 		}
@@ -2607,6 +2819,10 @@ func (m Model) updateMsg(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.repo != "" {
 			return m, m.repoSectionsFetched(msg)
 		}
+		if msg.cached {
+			return m, m.landCachedSections(msg)
+		}
+		m.noteFresh(msg.seq)
 		if m.cache != nil && m.noRepo() {
 			if msg.crossOK && msg.crossRaw != nil {
 				m.cache.Set(prKey(m.repo, crossRepoFilter, crossRepoLimit), msg.crossRaw)
@@ -2746,6 +2962,7 @@ func (m Model) updateMsg(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.repaintActive()
 		return m, nil
 	case fetchFailedMsg:
+		m.noteFresh(msg.seq)
 		if m.mode == "run" {
 			if msg.mode != "" {
 				return m, nil // wrong board entirely
