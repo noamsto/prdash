@@ -182,7 +182,7 @@ func (c *Cache) flush() {
 
 	unlock, err := c.lock()
 	if err != nil {
-		slog.Warn("cache lock unavailable, merging without it", "err", err)
+		slog.Debug("cache lock unavailable, merging without it", "err", err)
 	}
 	if err == nil {
 		defer unlock()
