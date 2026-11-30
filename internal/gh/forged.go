@@ -30,8 +30,9 @@ type ForgedSource struct {
 	fc     *client.Client
 	maxAge *time.Duration // nil: daemon default; a fresh view points at zero
 	idx    *forgedIndex
-	// cacheOnly marks a cached view: it never falls back to GraphSource, so a
-	// daemon miss surfaces as an error instead of a GitHub search.
+	// cacheOnly marks a cached view: it only skips prdash's GraphSource
+	// fallback, so a daemon error surfaces instead; the daemon may still
+	// search GitHub itself for a cold key.
 	cacheOnly bool
 }
 

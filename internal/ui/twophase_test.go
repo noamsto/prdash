@@ -38,6 +38,11 @@ func twoPhaseBoard(t *testing.T, src gh.ForgedSource, prs ...gh.PR) Model {
 	return m
 }
 
+func mustUpdate(m Model, msg tea.Msg) Model {
+	m, _ = update(m, msg)
+	return m
+}
+
 func cachedOpen(seq int, prs ...gh.PR) sectionsFetchedMsg {
 	return sectionsFetchedMsg{state: "open", open: prs, cached: true, seq: seq}
 }
@@ -56,12 +61,30 @@ func msgsOfType[T any](msgs []tea.Msg) []T {
 	return out
 }
 
+// runRefreshBatch runs a refresh batch's reads in order, without collectMsgs'
+// wall-clock drop: the trailing command is the spinner tick, left out.
+func runRefreshBatch(t *testing.T, cmd tea.Cmd) []tea.Msg {
+	t.Helper()
+	if cmd == nil {
+		t.Fatal("expected a refresh command, got nil")
+	}
+	batch, ok := cmd().(tea.BatchMsg)
+	if !ok || len(batch) < 2 {
+		t.Fatalf("refresh cmd did not return a batch of reads and a tick: %T", cmd())
+	}
+	var out []tea.Msg
+	for _, c := range batch[:len(batch)-1] {
+		out = append(out, c())
+	}
+	return out
+}
+
 func TestByNameRefreshBatchesCachedAndFreshRead(t *testing.T) {
 	src, log := forgedSourceServing(t, "o/r", forgedChange("o/r", 1, "me"))
 	m := twoPhaseBoard(t, src)
 
 	m, cmd := update(m, keyMsg("ctrl+r"))
-	got := msgsOfType[sectionsFetchedMsg](collectMsgs(t, cmd))
+	got := msgsOfType[sectionsFetchedMsg](runRefreshBatch(t, cmd))
 
 	if len(got) != 2 {
 		t.Fatalf("sections msgs = %d, want cached then fresh", len(got))
@@ -90,7 +113,7 @@ func TestFlatBoardRefreshBatchesCachedAndFreshRead(t *testing.T) {
 	m.SetPRSource(src)
 
 	m, cmd := update(m, keyMsg("ctrl+r"))
-	got := msgsOfType[prsFetchedMsg](collectMsgs(t, cmd))
+	got := msgsOfType[prsFetchedMsg](runRefreshBatch(t, cmd))
 
 	if len(got) != 2 || !got[0].cached || got[0].raw != nil || got[1].cached || !got[1].replace {
 		t.Fatalf("flat msgs = %+v, want a raw-less cached result then a fresh replace", got)
@@ -124,7 +147,7 @@ func TestCachedPaintThenFreshReplacesAndClearsHeld(t *testing.T) {
 	if !m.refreshing {
 		t.Error("a cached paint released the spinner")
 	}
-	if m.fetchErr != fetchErr || !m.rateUntil.Equal(rateUntil) {
+	if !errors.Is(m.fetchErr, fetchErr) || !m.rateUntil.Equal(rateUntil) {
 		t.Errorf("fetchErr/rateUntil = %v/%v, want untouched", m.fetchErr, m.rateUntil)
 	}
 
@@ -216,7 +239,7 @@ func TestNonForgedSourceMakesNoExtraRead(t *testing.T) {
 	m, src := repoRefreshBoard(t, cross)
 
 	m, cmd := update(m, keyMsg("ctrl+r"))
-	got := msgsOfType[sectionsFetchedMsg](collectMsgs(t, cmd))
+	got := msgsOfType[sectionsFetchedMsg](runRefreshBatch(t, cmd))
 
 	if len(got) != 1 || got[0].cached || got[0].seq != 0 {
 		t.Fatalf("sections msgs = %+v, want only the fresh one", got)
@@ -255,11 +278,12 @@ func TestHeaderRTwoPhase(t *testing.T) {
 		change    forge.Change
 		wantReads int
 		heldAfter map[gh.PRRef]bool
+		lateExtra gh.PR // a row only the hand-built late cached result carries
 	}{
 		{"other repo", "c/d", forgedChange("c/d", 9, "me"), 2,
-			map[gh.PRRef]bool{{Repo: "a/b", Number: 5}: true}},
+			map[gh.PRRef]bool{{Repo: "a/b", Number: 5}: true}, mePR("c/d", 77)},
 		{"launch repo", launchRepo, forgedChange(launchRepo, 1, "me"), 3,
-			map[gh.PRRef]bool{{Repo: "a/b", Number: 5}: true, {Repo: "c/d", Number: 8}: true}},
+			map[gh.PRRef]bool{{Repo: "a/b", Number: 5}: true, {Repo: "c/d", Number: 8}: true}, mePR(launchRepo, 77)},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -268,7 +292,7 @@ func TestHeaderRTwoPhase(t *testing.T) {
 			headerFocusOn(t, &m, tc.repo)
 
 			m, cmd := update(m, keyMsg("r"))
-			got := msgsOfType[sectionsFetchedMsg](collectMsgs(t, cmd))
+			got := msgsOfType[sectionsFetchedMsg](runRefreshBatch(t, cmd))
 
 			if len(got) != 2 {
 				t.Fatalf("sections msgs = %d, want cached then fresh", len(got))
@@ -295,8 +319,29 @@ func TestHeaderRTwoPhase(t *testing.T) {
 
 			// cached first: a non-replace paint that leaves the spinner running.
 			cm, _ := update(m, cached)
-			if !cm.refreshing || len(cm.held) == 0 {
-				t.Errorf("after cached: refreshing=%v held=%v, want the spinner on and held rows kept", cm.refreshing, cm.held)
+			if !cm.refreshing {
+				t.Error("a cached paint released the spinner")
+			}
+			var heldInRepo []gh.PRRef
+			for ref := range m.held {
+				if strings.EqualFold(ref.Repo, tc.repo) {
+					heldInRepo = append(heldInRepo, ref)
+				}
+			}
+			if len(heldInRepo) == 0 {
+				// The launch repo's rows are not held yet: the cached answer's
+				// absentees are what the paint must hold.
+				heldInRepo = []gh.PRRef{{Repo: launchRepo, Number: 2}}
+			}
+			for _, ref := range heldInRepo {
+				if _, held := cm.held[ref]; !held {
+					t.Errorf("after cached: %v not held, want the refreshed repo's absent rows kept (held = %v)", ref, cm.held)
+				}
+			}
+			for ref := range tc.heldAfter {
+				if _, held := cm.held[ref]; !held {
+					t.Errorf("after cached: other repo's %v dropped (held = %v)", ref, cm.held)
+				}
 			}
 			fm, _ := update(cm, fresh)
 			if fm.refreshing || fm.cachedSeq != 0 {
@@ -310,10 +355,17 @@ func TestHeaderRTwoPhase(t *testing.T) {
 				t.Errorf("held after fresh = %v, want %v", gotHeld, tc.heldAfter)
 			}
 
-			// fresh first: the late cached result changes nothing.
+			// fresh first: a late cached result with a row of its own changes nothing.
+			late := cached
+			late.open = append(slices.Clone(cached.open), tc.lateExtra)
+			late.cross = append(slices.Clone(cached.cross), tc.lateExtra)
+			extra := fmt.Sprintf("%s#%02d", tc.lateExtra.Repo, tc.lateExtra.Number)
+			if got := boardLayout(mustUpdate(cm, late)); !slices.Contains(got, extra) {
+				t.Fatalf("setup: the late cached result paints no %s on a live cached paint: %v", extra, got)
+			}
 			ff, _ := update(m, fresh)
 			layout, held := boardLayout(ff), maps.Clone(ff.held)
-			ff, _ = update(ff, cached)
+			ff, _ = update(ff, late)
 			if got := boardLayout(ff); !slices.Equal(got, layout) || !maps.Equal(ff.held, held) {
 				t.Errorf("late cached changed the board: %v / %v, want %v / %v", got, ff.held, layout, held)
 			}
@@ -397,5 +449,176 @@ func TestCachedCmdOverDeadSocketYieldsNilMsg(t *testing.T) {
 	}
 	if msg := asCached(m.fetchCmdMode("is:merged", readCached), 1)(); msg != nil {
 		t.Errorf("flat msg = %+v, want nil", msg)
+	}
+}
+
+func cachedFlat(seq int, filter string, prs ...gh.PR) prsFetchedMsg {
+	return prsFetchedMsg{filter: filter, prs: prs, cached: true, seq: seq}
+}
+
+func freshFlat(seq int, filter string, prs ...gh.PR) prsFetchedMsg {
+	return prsFetchedMsg{filter: filter, prs: prs, replace: true, seq: seq}
+}
+
+// flatTwoPhaseBoard is a merged flat board showing #30 and #28 with #29 held.
+func flatTwoPhaseBoard(t *testing.T, src gh.ForgedSource) Model {
+	t.Helper()
+	m := NewModel("/repo", "is:merged", nil)
+	m.SetRepo("o/r")
+	m.width, m.height = 100, 40
+	m.SetPRSource(src)
+	m.setPRs([]gh.PR{mergedPR(30, "alice"), mergedPR(29, "alice"), mergedPR(28, "alice")})
+	m = mustUpdate(m, prsFetchedMsg{filter: m.filter, prs: []gh.PR{mergedPR(30, "alice"), mergedPR(28, "alice")}})
+	if _, held := m.held[m.launchRef(29)]; !held {
+		t.Fatalf("setup: #29 not held: %v", m.held)
+	}
+	return m
+}
+
+func TestFlatBoardCachedPaintThenFreshReplacesAndClearsHeld(t *testing.T) {
+	src, _ := forgedSourceServing(t, "o/r")
+	m := flatTwoPhaseBoard(t, src)
+	m.fetchErr, m.rateUntil = errors.New("old"), time.Now().Add(time.Hour)
+	fetchErr, rateUntil := m.fetchErr, m.rateUntil
+	m.refreshCmd(true)
+	seq := m.cachedSeq
+
+	m = mustUpdate(m, cachedFlat(seq, m.filter, mergedPR(30, "alice"), mergedPR(28, "alice"), mergedPR(31, "alice")))
+
+	if got := shownNumbers(m); !slices.Equal(got, []int{28, 29, 30, 31}) {
+		t.Errorf("shown after cached = %v, want [28 29 30 31] with #29 held", got)
+	}
+	if !m.refreshing {
+		t.Error("a cached paint released the spinner")
+	}
+	if !errors.Is(m.fetchErr, fetchErr) || !m.rateUntil.Equal(rateUntil) {
+		t.Errorf("fetchErr/rateUntil = %v/%v, want untouched", m.fetchErr, m.rateUntil)
+	}
+
+	m = mustUpdate(m, freshFlat(seq, m.filter, mergedPR(31, "alice")))
+
+	if got := shownNumbers(m); !slices.Equal(got, []int{31}) {
+		t.Errorf("shown after fresh = %v, want [31]", got)
+	}
+	if len(m.held) != 0 || m.refreshing || m.cachedSeq != 0 || m.fetchErr != nil {
+		t.Errorf("held=%v refreshing=%v cachedSeq=%d fetchErr=%v, want all cleared", m.held, m.refreshing, m.cachedSeq, m.fetchErr)
+	}
+}
+
+func TestFlatBoardFreshFirstDropsLateCached(t *testing.T) {
+	src, _ := forgedSourceServing(t, "o/r")
+	m := flatTwoPhaseBoard(t, src)
+	m.refreshCmd(true)
+	seq := m.cachedSeq
+
+	m = mustUpdate(m, freshFlat(seq, m.filter, mergedPR(31, "alice")))
+	m = mustUpdate(m, cachedFlat(seq, m.filter, mergedPR(31, "alice"), mergedPR(32, "alice")))
+
+	if got := shownNumbers(m); !slices.Equal(got, []int{31}) {
+		t.Errorf("shown = %v, want the late cached result dropped", got)
+	}
+}
+
+func TestFlatBoardCachedForOtherFilterIsDropped(t *testing.T) {
+	src, _ := forgedSourceServing(t, "o/r")
+	m := flatTwoPhaseBoard(t, src)
+	m.refreshCmd(true)
+
+	m = mustUpdate(m, cachedFlat(m.cachedSeq, "is:closed", mergedPR(40, "alice")))
+
+	if got := shownNumbers(m); !slices.Equal(got, []int{28, 29, 30}) {
+		t.Errorf("shown = %v, want a cached result for another filter dropped", got)
+	}
+}
+
+func TestFlatBoardFreshFailureKeepsCachedRows(t *testing.T) {
+	src, _ := forgedSourceServing(t, "o/r")
+	m := flatTwoPhaseBoard(t, src)
+	m.refreshCmd(true)
+	seq := m.cachedSeq
+
+	m = mustUpdate(m, cachedFlat(seq, m.filter, mergedPR(30, "alice"), mergedPR(31, "alice")))
+	m = mustUpdate(m, fetchFailedMsg{err: errors.New("search down"), mode: "pr", filter: m.filter, replace: true, seq: seq})
+
+	if got := shownNumbers(m); !slices.Equal(got, []int{28, 29, 30, 31}) {
+		t.Errorf("shown = %v, want the cached rows kept beside the held ones", got)
+	}
+	if m.fetchErr == nil || m.refreshing {
+		t.Errorf("fetchErr=%v refreshing=%v, want the error set and the spinner off", m.fetchErr, m.refreshing)
+	}
+}
+
+func TestRepolessBoardTwoPhase(t *testing.T) {
+	src, log := forgedSourceServing(t, "", forgedChange("a/b", 1, "me"))
+	m := NewModel("/repo", "is:open", nil)
+	m.SetRepo("")
+	m.width, m.height = 100, 40
+	m.viewerLogin = "me"
+	m.SetCrossRepoSource(src)
+	m.paintSections(nil, nil, nil, []gh.PR{mePR("a/b", 1), mePR("a/b", 2)}, "me", true, false)
+	m.paintSections(nil, nil, nil, []gh.PR{mePR("a/b", 1)}, "me", false, false)
+	m.loaded = true
+	if _, held := m.held[gh.PRRef{Repo: "a/b", Number: 2}]; !held {
+		t.Fatalf("setup: a/b#2 not held: %v", m.held)
+	}
+
+	m, cmd := update(m, keyMsg("ctrl+r"))
+	got := msgsOfType[sectionsFetchedMsg](runRefreshBatch(t, cmd))
+
+	if len(got) != 2 || !got[0].cached || got[0].replace || got[1].cached || !got[1].replace {
+		t.Fatalf("sections msgs = %+v, want a non-replace cached result then a fresh replace", got)
+	}
+	if got[0].seq == 0 || got[0].seq != got[1].seq || got[0].seq != m.cachedSeq {
+		t.Errorf("seqs = %d/%d, cachedSeq = %d, want one shared nonzero seq", got[0].seq, got[1].seq, m.cachedSeq)
+	}
+	if ages := log.snapshot(); len(ages) == 0 {
+		t.Error("the daemon served no search")
+	}
+
+	cm := mustUpdate(m, got[0])
+	if !cm.refreshing {
+		t.Error("a cached paint released the spinner")
+	}
+	if _, held := cm.held[gh.PRRef{Repo: "a/b", Number: 2}]; !held {
+		t.Errorf("held after cached = %v, want a/b#2 kept", cm.held)
+	}
+	fm := mustUpdate(cm, got[1])
+	if len(fm.held) != 0 || fm.refreshing || fm.cachedSeq != 0 {
+		t.Errorf("held=%v refreshing=%v cachedSeq=%d, want all cleared", fm.held, fm.refreshing, fm.cachedSeq)
+	}
+}
+
+func TestFreshFailureDropsLateCached(t *testing.T) {
+	src, _ := forgedSourceServing(t, "o/r")
+	p1, p2 := mePR("o/r", 1), mePR("o/r", 2)
+	m := twoPhaseBoard(t, src, p1)
+	m.refreshCmd(true)
+	seq := m.cachedSeq
+
+	m = mustUpdate(m, fetchFailedMsg{err: errors.New("search down"), mode: "pr", filter: m.filter, replace: true, seq: seq})
+	layout := boardLayout(m)
+	m = mustUpdate(m, cachedOpen(seq, p1, p2))
+
+	if got := boardLayout(m); !slices.Equal(got, layout) {
+		t.Errorf("layout = %v, want %v unchanged by the late cached result", got, layout)
+	}
+}
+
+func TestHeaderRLaunchCachedPaintKeepsFetchErrAndRateUntil(t *testing.T) {
+	src, _ := forgedSourceServing(t, launchRepo, forgedChange(launchRepo, 1, "me"))
+	m := forgedRepoBoard(t, src)
+	headerFocusOn(t, &m, launchRepo)
+	m, cmd := update(m, keyMsg("r"))
+	cached := msgsOfType[sectionsFetchedMsg](runRefreshBatch(t, cmd))[0]
+	if !cached.cached {
+		t.Fatalf("setup: first msg is not the cached one: %+v", cached)
+	}
+	m.fetchErr, m.rateUntil = errors.New("old"), time.Now().Add(time.Hour)
+	fetchErr, rateUntil := m.fetchErr, m.rateUntil
+
+	m = mustUpdate(m, cached)
+
+	if !errors.Is(m.fetchErr, fetchErr) || !m.rateUntil.Equal(rateUntil) {
+		t.Errorf("fetchErr/rateUntil = %v/%v, want untouched by the cached paint", m.fetchErr, m.rateUntil)
 	}
 }

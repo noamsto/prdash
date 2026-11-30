@@ -2265,7 +2265,7 @@ type readMode int
 const (
 	readDefault readMode = iota // the cache's answer, falling back to GitHub
 	readFresh                   // through any shared cache (gh.FreshPRSource)
-	readCached                  // the daemon's cached answer only, never GitHub
+	readCached                  // the daemon's default-max-age answer; never prdash's GraphSource fallback
 )
 
 func modeFor(replace bool) readMode {
