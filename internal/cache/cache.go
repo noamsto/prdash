@@ -2,11 +2,14 @@ package cache
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -15,6 +18,10 @@ const maxAge = 7 * 24 * time.Hour
 // writeDebounce coalesces a burst of Set calls (e.g. the ~7 writes a refresh
 // settle triggers) into a single disk write once writes go quiet.
 const writeDebounce = 400 * time.Millisecond
+
+// defaultLockTimeout bounds how long a flush waits for a sibling session's
+// lock, so a stopped process holding it can't hang the exit Flush.
+const defaultLockTimeout = 2 * time.Second
 
 type Entry struct {
 	Rows    json.RawMessage `json:"rows"`
@@ -30,8 +37,11 @@ type Cache struct {
 	mu       sync.Mutex
 	entries  map[string]Entry
 	filePath string
-	dirty    bool        // unwritten changes pending a flush
-	timer    *time.Timer // debounce timer; fires flush after writes go quiet
+	dirty    bool                // unwritten changes pending a flush
+	lockWait time.Duration       // overrides defaultLockTimeout when set
+	touched  map[string]struct{} // keys this session changed since its last flush
+	timer    *time.Timer         // debounce timer; fires flush after writes go quiet
+	flushMu  sync.Mutex          // serializes flushes so an older one can't install over a newer one
 }
 
 // Key composes a cache key. schemaVer makes a changed field set a clean miss.
@@ -57,6 +67,24 @@ func (c *Cache) Get(key string) (Entry, bool) {
 		return Entry{}, false
 	}
 	return e, true
+}
+
+// Peek returns the entry for key even when it is Stale, for callers that would
+// rather show a mutation-invalidated snapshot than nothing.
+func (c *Cache) Peek(key string) (Entry, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e, ok := c.entries[key]
+	return e, ok
+}
+
+// touch records that this session changed key, so flush overlays only those
+// keys onto what other sessions wrote. Caller holds the lock.
+func (c *Cache) touch(key string) {
+	if c.touched == nil {
+		c.touched = map[string]struct{}{}
+	}
+	c.touched[key] = struct{}{}
 }
 
 // Fresh reports whether key has an entry saved within the last ttl and not
@@ -87,6 +115,7 @@ func (c *Cache) Invalidate(keys ...string) {
 		}
 		e.Stale = true
 		c.entries[key] = e
+		c.touch(key)
 		changed = true
 	}
 	if changed {
@@ -106,6 +135,7 @@ func (c *Cache) Invalidate(keys ...string) {
 func (c *Cache) Set(key string, rows json.RawMessage) {
 	c.mu.Lock()
 	c.entries[key] = Entry{Rows: rows, SavedAt: time.Now()}
+	c.touch(key)
 	c.dirty = true
 	if c.timer == nil {
 		c.timer = time.AfterFunc(writeDebounce, c.flush)
@@ -126,27 +156,127 @@ func (c *Cache) Flush() {
 	c.flush()
 }
 
-// flush writes the entries to disk if dirty. Marshals under the lock (a fast,
-// consistent snapshot) then writes outside it, so a Set concurrent with the
-// write isn't blocked on I/O.
+// flush writes this session's changes to disk if dirty. Concurrent prdash
+// sessions share the file, so under an advisory lock it re-reads the on-disk
+// map and overlays only the keys this session touched; a plain write of the
+// in-memory map would revert whatever the other sessions saved.
 func (c *Cache) flush() {
+	c.flushMu.Lock()
+	defer c.flushMu.Unlock()
 	c.mu.Lock()
 	if !c.dirty {
 		c.mu.Unlock()
 		return
 	}
-	b, err := json.Marshal(c.entries)
 	c.dirty = false
-	c.mu.Unlock()
-	if err != nil {
-		slog.Debug("cache marshal failed", "err", err)
-		return
+	touched := c.touched
+	c.touched = nil
+	mine := make(map[string]Entry, len(touched))
+	for k := range touched {
+		if e, ok := c.entries[k]; ok {
+			mine[k] = e
+		}
 	}
-	if err := c.writeFile(b); err != nil {
+	all := maps.Clone(c.entries)
+	c.mu.Unlock()
+
+	unlock, err := c.lock()
+	if err != nil {
+		slog.Debug("cache lock unavailable, merging without it", "err", err)
+	}
+	if err == nil {
+		defer unlock()
+	}
+	merged := c.mergeOnDisk(mine, all)
+	b, err := json.Marshal(merged)
+	if err == nil {
+		err = c.writeFile(b)
+	}
+	if err != nil {
 		slog.Debug("cache save failed", "err", err)
 		c.mu.Lock()
+		for k := range touched {
+			c.touch(k)
+		}
 		c.dirty = true // let the next Set/Flush retry
 		c.mu.Unlock()
+		return
+	}
+
+	c.mu.Lock()
+	for k, e := range merged {
+		if _, changed := c.touched[k]; !changed {
+			c.entries[k] = e
+		}
+	}
+	c.mu.Unlock()
+}
+
+// mergeOnDisk returns the on-disk map with mine overlaid. A disk entry newer
+// than ours wins unless ours is a Stale mark, which must outlive a fresher
+// snapshot from another session.
+func (c *Cache) mergeOnDisk(mine, all map[string]Entry) map[string]Entry {
+	disk, err := c.readDisk()
+	if err != nil {
+		slog.Debug("cache unreadable on disk, merging over this session's entries", "err", err)
+		disk = maps.Clone(all)
+	}
+	for k, e := range mine {
+		if d, ok := disk[k]; ok && d.SavedAt.After(e.SavedAt) && !e.Stale {
+			continue
+		}
+		disk[k] = e
+	}
+	pruneEntries(disk)
+	return disk
+}
+
+// readDisk returns the on-disk map; a missing or null file is an empty map, not
+// an error.
+func (c *Cache) readDisk() (map[string]Entry, error) {
+	b, err := os.ReadFile(c.filePath)
+	if os.IsNotExist(err) {
+		return map[string]Entry{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var disk map[string]Entry
+	if err := json.Unmarshal(b, &disk); err != nil {
+		return nil, err
+	}
+	if disk == nil {
+		disk = map[string]Entry{}
+	}
+	return disk, nil
+}
+
+// lock takes an exclusive flock on filePath+".lock", retrying while another
+// session holds it until the lock timeout; any other flock error fails at once.
+// The returned func releases it.
+func (c *Cache) lock() (func(), error) {
+	if err := os.MkdirAll(filepath.Dir(c.filePath), 0o750); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(c.filePath+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	wait := c.lockWait
+	if wait == 0 {
+		wait = defaultLockTimeout
+	}
+	deadline := time.Now().Add(wait)
+	for {
+		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			return func() { _ = f.Close() }, nil // closing releases the flock
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) || time.Now().After(deadline) {
+			_ = f.Close()
+			return nil, err
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }
 
@@ -173,17 +303,19 @@ func (c *Cache) load() error {
 }
 
 // prune drops entries older than maxAge. Caller holds the lock.
-func (c *Cache) prune() {
+func (c *Cache) prune() { pruneEntries(c.entries) }
+
+func pruneEntries(entries map[string]Entry) {
 	cutoff := time.Now().Add(-maxAge)
-	for k, e := range c.entries {
+	for k, e := range entries {
 		if e.SavedAt.Before(cutoff) {
-			delete(c.entries, k)
+			delete(entries, k)
 		}
 	}
 }
 
 // writeFile atomically writes b to filePath via a temp file + rename. The
-// debounce timer serializes flushes, so no cross-write locking is needed here.
+// flush lock serializes writers, so no locking is needed here.
 func (c *Cache) writeFile(b []byte) error {
 	dir := filepath.Dir(c.filePath)
 	if err := os.MkdirAll(dir, 0o750); err != nil {

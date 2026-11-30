@@ -37,6 +37,8 @@ func (s RateSnapshot) fraction() float64 {
 type rateStore struct {
 	mu sync.Mutex
 	by map[string]RateSnapshot
+	// limitedUntil is the latest moment a response told us to wait until.
+	limitedUntil time.Time
 	// reqs counts every HTTP round trip through the transport, JobLog's redirect
 	// hops included. It exists so tests can pin requests-per-operation.
 	reqs atomic.Int64
@@ -68,6 +70,50 @@ func (s *rateStore) record(h http.Header, path string) {
 		Reset:     time.Unix(reset, 0),
 		Resource:  resourceOf(h, path),
 	})
+}
+
+// maxRateWait caps any wait a response imposes, so a bogus header can't park
+// background fetches for years.
+const maxRateWait = time.Hour
+
+// recordLimit files the wait a response imposed: Retry-After (seconds or an
+// HTTP date) or an exhausted bucket's reset. It never lowers a wait already
+// recorded, so a later, shorter hint can't shorten a longer one.
+func (s *rateStore) recordLimit(h http.Header, now time.Time) {
+	if s == nil {
+		return
+	}
+	ceiling := now.Add(maxRateWait)
+	limit := func(until time.Time) {
+		if until.After(ceiling) {
+			until = ceiling
+		}
+		s.limit(until)
+	}
+	if v := h.Get("Retry-After"); v != "" {
+		if secs, err := strconv.Atoi(v); err == nil {
+			if secs > 0 {
+				limit(now.Add(time.Duration(min(secs, int(maxRateWait/time.Second))) * time.Second))
+			}
+		} else if t, err := http.ParseTime(v); err == nil {
+			limit(t)
+		}
+		return
+	}
+	if h.Get("X-RateLimit-Remaining") != "0" {
+		return
+	}
+	if reset, err := strconv.ParseInt(h.Get("X-RateLimit-Reset"), 10, 64); err == nil {
+		limit(time.Unix(reset, 0))
+	}
+}
+
+func (s *rateStore) limit(until time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if until.After(s.limitedUntil) {
+		s.limitedUntil = until
+	}
 }
 
 func (s *rateStore) put(snap RateSnapshot) {
@@ -148,9 +194,44 @@ func (t *rateTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		return resp, err
 	}
 	t.store.record(resp.Header, req.URL.Path)
+	t.store.recordLimit(resp.Header, time.Now())
 	return resp, nil
 }
 
 // RateLimit reports the tightest rate-limit budget observed so far, or false
 // when no response has advertised one yet.
 func (s GraphSource) RateLimit() (RateSnapshot, bool) { return s.rate.tightest() }
+
+// RateLimitedUntil reports when a response last told us to stop sending
+// requests, or the zero time when no such wait is in force.
+func (s GraphSource) RateLimitedUntil() time.Time {
+	if s.rate == nil {
+		return time.Time{}
+	}
+	s.rate.mu.Lock()
+	defer s.rate.mu.Unlock()
+	if !s.rate.limitedUntil.After(time.Now()) {
+		return time.Time{}
+	}
+	return s.rate.limitedUntil
+}
+
+// defaultRateLimitWait is the retry delay when a rate-limit error carries no
+// usable hint.
+const defaultRateLimitWait = time.Minute
+
+// RateLimitRetry reports whether err is a GitHub rate-limit failure and when to
+// retry: hint when it lies after now, else now plus defaultRateLimitWait.
+func RateLimitRetry(err error, hint, now time.Time) (time.Time, bool) {
+	if err == nil {
+		return time.Time{}, false
+	}
+	msg := strings.ToLower(err.Error())
+	if !strings.Contains(msg, "rate limit") && !strings.Contains(msg, "rate_limited") {
+		return time.Time{}, false
+	}
+	if hint.After(now) {
+		return hint, true
+	}
+	return now.Add(defaultRateLimitWait), true
+}

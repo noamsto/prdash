@@ -87,6 +87,10 @@ type fetchFailedMsg struct {
 	replace bool
 }
 
+// rateRetryMsg fires when a rate-limit backoff ends; a newer backoff
+// supersedes it by moving rateUntil past until.
+type rateRetryMsg struct{ until time.Time }
+
 // membersFailedMsg reports a failed assignable-users fetch. It is surfaced
 // inside the picker rather than through the board-level error, so a dead member
 // query never leaves the modal on "Loading…" with nothing to read or retry.

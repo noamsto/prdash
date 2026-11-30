@@ -346,8 +346,11 @@ func TestHeaderRRepoFetchFailureLeavesTheBoardIntact(t *testing.T) {
 		if m.refreshing {
 			t.Error("refreshing still set after the failed fetch")
 		}
-		if m.err == nil || !strings.Contains(m.err.Error(), "search down") {
-			t.Errorf("err = %v, want the fetch error", m.err)
+		if m.fetchErr == nil || !strings.Contains(m.fetchErr.Error(), "search down") {
+			t.Errorf("fetchErr = %v, want the fetch error marking the board stale", m.fetchErr)
+		}
+		if v := viewText(m); !strings.Contains(v, "stale") || !strings.Contains(v, "search down") {
+			t.Errorf("view lacks the stale hint:\n%s", v)
 		}
 		if got := boardLayout(m); !slices.Equal(got, layout) {
 			t.Errorf("layout = %v, want unchanged %v", got, layout)
