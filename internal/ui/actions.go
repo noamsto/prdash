@@ -80,16 +80,22 @@ func otherRepoSwitchArgv(argv []string, dir string) []string {
 const defaultBranchShortcut = "^"
 
 // switchRepoSession sends the shell to repo's own session: its default branch's
-// worktree, through the same exits-TUI handoff `enter` uses on a PR row. It
-// skips the row path's pre-flight because a literal `^` is not a branch name the
-// pre-flight can resolve to a worktree path: it would answer "no collision"
-// whatever the tree looks like. worktrunk's own refusal is the guard, and it
-// surfaces in the shell after the board closes.
+// worktree, through the same exits-TUI handoff `enter` uses on a PR row. With no
+// local checkout on a path-free mirror it hands off a path-free repo entry for
+// the orchestrator to run where the checkout lives. It skips the row path's
+// pre-flight because a literal `^` is not a branch name the pre-flight can
+// resolve to a worktree path: it would answer "no collision" whatever the tree
+// looks like. worktrunk's own refusal is the guard, and it surfaces in the shell
+// after the board closes.
 func (m *Model) switchRepoSession(repo string) tea.Cmd {
 	dir, err := m.checkoutDir(repo)
 	if err != nil {
-		m.switchNotice = err.Error()
-		return nil
+		if !m.pathFreeHandoff(err) {
+			m.switchNotice = err.Error()
+			return nil
+		}
+		m.writeRemote([]action.HandoffEntry{{Repo: repo, Kind: "repo", Target: defaultBranchShortcut, Args: []string{"switch", defaultBranchShortcut}, Key: "enter"}})
+		return tea.Quit
 	}
 	argv := []string{"wt", "switch", defaultBranchShortcut}
 	if dir != m.dir {
@@ -205,12 +211,19 @@ func (m *Model) writeRemote(entries []action.HandoffEntry) {
 	}
 }
 
+// pathFreeHandoff reports whether a missing checkout hands off a path-free entry
+// instead of the checkout error notice: the board runs path-free, the failure is
+// a missing checkout, and an orchestrator handoff file is set to receive it.
+func (m *Model) pathFreeHandoff(cerr error) bool {
+	var ce *gh.CheckoutError
+	return m.pathFree && errors.As(cerr, &ce) && os.Getenv("PRDASH_ACTION_FILE") != ""
+}
+
 // remoteEntry builds the path-free handoff for a worktree switch on row i when
 // its repo has no local checkout; ok is false when the row must fall back to
 // the checkout error notice.
 func (m *Model) remoteEntry(a action.Action, v action.Vars, i int, cerr error) (e action.HandoffEntry, ok bool) {
-	var ce *gh.CheckoutError
-	if !m.pathFree || !errors.As(cerr, &ce) || os.Getenv("PRDASH_ACTION_FILE") == "" {
+	if !m.pathFreeHandoff(cerr) {
 		return e, false
 	}
 	e = action.HandoffEntry{Repo: v.Repo, Kind: "issue", Target: v.Branch, Key: a.Key}
