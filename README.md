@@ -210,11 +210,15 @@ and the JSON is one of two shapes, told apart by its first byte:
   | Field | Meaning |
   |-------|---------|
   | `repo` | `owner/name` of the row |
-  | `kind` | `pr` or `issue` |
-  | `target` | what `wt switch` should open: the head branch, `pr:N` for fork PRs, the derived branch for issues |
+  | `kind` | `pr`, `issue` or `repo` |
+  | `target` | what `wt switch` should open: the head branch, `pr:N` for fork PRs, the derived branch for issues, `^` (worktrunk's default-branch shortcut) for repo headers |
   | `pr` | PR number (PR rows only); the head branch may not be fetched on the far side, so a consumer can fall back to `pr:<pr>` |
   | `args` | the `wt` arguments without the leading `wt` and any `-C <dir>`, e.g. `["switch","-c","feat/x"]` for issues |
   | `key` | the action key, same as the line prefix |
+
+  A repo group header with no local checkout also writes a path-free entry, of
+  the exact shape `{"repo":"owner/name","kind":"repo","target":"^","args":["switch","^"],"key":"enter"}`.
+  A consumer that predates the `repo` kind rejects it.
 
   Compare `repo` case-insensitively (it is GitHub's spelling for PR rows and
   the `--repo` value as typed for issue rows). Run `args` as an argv; when
@@ -229,9 +233,8 @@ repo's local checkout (see [Repo groups](#repo-groups)).
 
 `enter` on a repo group header sends that repo's main worktree rather than a PR
 branch: `["wt","switch","^"]`, or `["wt","-C","/path/to/checkout","switch","^"]`
-for another repo's checkout. The path-free `{...}` shape describes a PR or issue
-row, so a `--repo` board with no local checkout of that repo answers with the
-notice instead.
+for another repo's checkout. With no local checkout, the header writes the
+path-free `{...}` repo entry described above instead.
 
 ## Opening URLs
 
