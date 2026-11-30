@@ -1,0 +1,20 @@
+direction: right
+
+key: "ctrl+r / f5" { shape: oval }
+refresh: "refreshCmd(true)\nprlist.go"
+fetch: "sectionsFetchCmd(true)\nfetchCmd(true)"
+fresh: "gh.FreshPRSource\nmax-age 0"
+daemon: "forged daemon\n(warm cache, ~2min)"
+gh: "GitHub search\n~1.5-2s"
+handler: "updateMsg\nsectionsFetchedMsg"
+paint: "paintSections(replace=true)\nclears held rows"
+missing: "no cached paint:\nboard waits for GitHub" { style.stroke-dash: 3 }
+
+key -> refresh
+refresh -> fetch
+fetch -> fresh
+fresh -> daemon: "bypasses cache"
+daemon -> gh
+gh -> handler: "one result,\nafter ~2s"
+handler -> paint
+paint -> missing: "spinner only" { style.stroke-dash: 3 }
