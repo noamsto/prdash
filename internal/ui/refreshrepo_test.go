@@ -382,6 +382,28 @@ func TestHeaderRRepoFetchFailureLeavesTheBoardIntact(t *testing.T) {
 	})
 }
 
+func TestForeignRepoRefreshKeepsLaunchRepoError(t *testing.T) {
+	m := NewModel("/repo", "is:open", nil)
+	m.SetRepo(launchRepo)
+	m.width, m.height = 100, 40
+	m.viewerLogin = "me"
+	m.SetPRSource(&scriptedPRSource{script: []scriptedFetch{{err: errors.New("search down")}}})
+	m.SetCrossRepoSource(&fakeCrossSource{})
+	m, _ = update(m, fetchFailedMsg{err: errors.New("search down"), filter: m.filter, replace: true})
+	if m.err == nil {
+		t.Fatal("setup: launch repo failure with no rows did not blank the board")
+	}
+
+	m, _ = update(m, sectionsFetchedMsg{repo: "c/d", state: m.state})
+
+	if m.err == nil || !strings.Contains(m.err.Error(), "search down") {
+		t.Errorf("err = %v, want the launch repo failure still set", m.err)
+	}
+	if v := viewText(m); !strings.Contains(v, "search down") {
+		t.Errorf("view lost the launch repo error:\n%s", v)
+	}
+}
+
 func TestCtrlROnIssuesBoardRunsTheFullIssueRefresh(t *testing.T) {
 	fs := &fakeIssueSource{issues: []gh.Issue{{Number: 3, Title: "x"}}}
 	m := issueSourceModel(t)
