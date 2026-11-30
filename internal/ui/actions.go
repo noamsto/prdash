@@ -211,9 +211,8 @@ func (m *Model) writeRemote(entries []action.HandoffEntry) {
 	}
 }
 
-// pathFreeHandoff reports whether a missing checkout hands off a path-free entry
-// instead of the checkout error notice: the board runs path-free, the failure is
-// a missing checkout, and an orchestrator handoff file is set to receive it.
+// pathFreeHandoff reports whether a missing checkout is handed off path-free
+// rather than shown as a notice.
 func (m *Model) pathFreeHandoff(cerr error) bool {
 	var ce *gh.CheckoutError
 	return m.pathFree && errors.As(cerr, &ce) && os.Getenv("PRDASH_ACTION_FILE") != ""
