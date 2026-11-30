@@ -458,6 +458,36 @@ func TestHeaderEnterSwitchesRepoSession(t *testing.T) {
 		}
 	})
 
+	t.Run("path-free with no checkout hands off a repo entry and quits", func(t *testing.T) {
+		m, handoff, _ := headerFocusModel(t)
+		m.SetPathFree(true)
+		m = focusHeader(t, m, "a/b")
+		_, cmd := update(m, tea.KeyPressMsg{Code: tea.KeyEnter})
+		if _, quit := cmd().(tea.QuitMsg); !quit {
+			t.Fatal("enter on a path-free header did not quit")
+		}
+		got := remoteEntries(t, handoff)
+		if len(got) != 1 || got[0].Repo != "a/b" || got[0].Kind != "repo" || got[0].Target != "^" ||
+			got[0].PR != 0 || strings.Join(got[0].Args, " ") != "switch ^" || got[0].Key != "enter" {
+			t.Errorf("entries = %+v", got)
+		}
+	})
+
+	t.Run("path-free without the action file keeps the notice", func(t *testing.T) {
+		m, handoff, _ := headerFocusModel(t)
+		t.Setenv("PRDASH_ACTION_FILE", "")
+		m.SetPathFree(true)
+		m = focusHeader(t, m, "a/b")
+		m, cmd := update(m, tea.KeyPressMsg{Code: tea.KeyEnter})
+		if !strings.Contains(m.switchNotice, "/root/a/b") {
+			t.Errorf("switchNotice = %q, want the path it tried", m.switchNotice)
+		}
+		notQuit(t, cmd)
+		if _, err := os.Stat(handoff); !os.IsNotExist(err) {
+			t.Errorf("a handoff file was written: %v", err)
+		}
+	})
+
 	t.Run("enter on a folded header still unfolds it", func(t *testing.T) {
 		m, handoff, _ := headerFocusModel(t)
 		m = press(focusHeader(t, m, "c/d"), "e") // fold c/d; the cursor is on its stop
