@@ -1,0 +1,19 @@
+direction: right
+
+daemon: "forged daemon\ncache" { shape: cylinder }
+graph: "GraphSource\nfallback"
+search: "ForgedSource.opts()\nChecks: true" { class: good }
+change: "ForgedSource.FetchChecks\nChecks: true" { class: good }
+guard: "Omitted reply\n= miss" { class: good }
+map: "mapForgedPR /\nmapForgedChecks"
+board: "board rows\nCI column"
+apply: "PRSection.ApplyChecks\nChecks tab"
+
+search -> daemon: "include=checks" { class: good }
+change -> daemon: "include=checks" { class: good }
+daemon -> map: "runs + rollup"
+daemon -> guard: "still omitted" { class: accent }
+guard -> graph: "per-ref miss" { class: good }
+graph -> apply: "rollup"
+map -> board: "rollup"
+map -> apply: "rollup"
