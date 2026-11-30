@@ -370,6 +370,7 @@ var (
 	pr7     = fixturePR{id: "PR_7", repo: "a/x", number: 7, updated: fxT0, stack: fxStack, pos: 1}
 	pr8     = fixturePR{id: "PR_8", repo: "a/x", number: 8, updated: fxT0.Add(time.Hour), stack: fxStack, pos: 2}
 	pr9     = fixturePR{id: "PR_9", repo: "a/x", number: 9, updated: fxT0.Add(2 * time.Hour)}
+	pr10    = fixturePR{id: "PR_10", repo: "a/x", number: 10, updated: fxT0.Add(3 * time.Hour)}
 )
 
 func mustMarshal(t *testing.T, v any) []byte {
@@ -731,6 +732,265 @@ func TestForgedStackLookupFailure(t *testing.T) {
 			t.Errorf("rows = %+v: a/x#7 from the partial lookup, b/y#1 from the memo", got)
 		}
 	})
+}
+
+// overlapRig serves a fresh read's daemon searches only once a stack lookup has
+// reached GitHub, so a read that looks stacks up after its search times out
+// instead of passing. The latch is armed after the warm reads: a warm read on
+// an empty memo makes stack requests of its own.
+type overlapRig struct {
+	t   *testing.T
+	src ForgedSource
+	ghl *ghLog
+
+	mu        sync.Mutex
+	main      []fixturePR // answers the read under test
+	other     []fixturePR // answers the unrelated is:draft query
+	gh        func(ghReq) (int, string)
+	armed     bool
+	stackReqs int // stack requests since arm
+	failFirst bool
+	onSearch  func() // runs once a fresh search is released
+	seen      chan struct{}
+	once      sync.Once
+}
+
+func newOverlapRig(t *testing.T, main ...fixturePR) *overlapRig {
+	r := &overlapRig{t: t, main: main, seen: make(chan struct{})}
+	r.gh = ghServes(pr7, pr8, pr9, pr10)
+	var g GraphSource
+	g, r.ghl = fakeGitHub(t, func(req ghReq) (int, string) {
+		if req.kind() != "stacks" {
+			r.mu.Lock()
+			h := r.gh
+			r.mu.Unlock()
+			return h(req)
+		}
+		r.mu.Lock()
+		h, armed := r.gh, r.armed
+		if armed {
+			r.stackReqs++
+		}
+		fail := r.failFirst && r.stackReqs == 1
+		r.mu.Unlock()
+		// Answered from the facts before the latch opens, so a PR changing
+		// during the released search is not in this answer.
+		status, body := h(req)
+		if fail {
+			status, body = http.StatusBadGateway, "bad gateway"
+		}
+		if armed {
+			r.once.Do(func() { close(r.seen) })
+		}
+		return status, body
+	})
+	fc, _ := fakeDaemon(t, fakeHandlers{search: r.search})
+	r.src = NewForgedSource(g, fc)
+	return r
+}
+
+func (r *overlapRig) search(w http.ResponseWriter, req *http.Request) {
+	q := req.URL.Query()
+	if q.Get("max_age") == "0s" {
+		select {
+		case <-r.seen:
+		case <-req.Context().Done():
+			return
+		case <-time.After(2 * time.Second):
+			r.t.Errorf("fresh search %q was not released: no stack request reached GitHub while it ran", q.Get("q"))
+		}
+		r.mu.Lock()
+		hook := r.onSearch
+		r.mu.Unlock()
+		if hook != nil {
+			hook()
+		}
+	}
+	r.mu.Lock()
+	list := r.main
+	if strings.Contains(q.Get("q"), "is:draft") {
+		list = r.other
+	}
+	changes := changesOf(list)
+	r.mu.Unlock()
+	serveChanges(w, changes...)
+}
+
+// switchTo changes what GitHub serves from here on.
+func (r *overlapRig) switchTo(prs ...fixturePR) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.gh = ghServes(prs...)
+}
+
+func (r *overlapRig) arm() {
+	r.ghl.reset()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.armed = true
+}
+
+// stackRequests is the refs of every stack request so far, one slice each.
+func stackRequests(l *ghLog) [][]PRRef {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	out := [][]PRRef{}
+	for _, r := range l.reqs {
+		if r.kind() != "stacks" {
+			continue
+		}
+		refs := []PRRef{}
+		for _, a := range r.aliases() {
+			refs = append(refs, a.ref)
+		}
+		slices.SortFunc(refs, func(a, b PRRef) int { return a.Number - b.Number })
+		out = append(out, refs)
+	}
+	return out
+}
+
+func TestForgedFreshStackLookupOverlapsSearch(t *testing.T) {
+	pr7b := pr7
+	pr7b.stack = &PRStack{Number: 3, Size: 3, BaseRefName: "main"}
+	pr8b := pr8
+	pr8b.updated = pr8.updated.Add(time.Minute)
+	pr8b.stack = &PRStack{Number: 3, Size: 4, BaseRefName: "main"}
+
+	reads := []struct {
+		name string
+		read func(ForgedSource) ([]PR, error)
+		want func(...fixturePR) []PR
+	}{
+		{
+			"FetchPRs",
+			func(s ForgedSource) ([]PR, error) {
+				prs, _, err := s.FetchPRs("is:open", 20)
+				return prs, err
+			},
+			func(fs ...fixturePR) []PR {
+				out := []PR{}
+				for _, f := range fs {
+					out = append(out, f.want())
+				}
+				return out
+			},
+		},
+		{
+			"FetchCrossRepoPRs",
+			func(s ForgedSource) ([]PR, error) {
+				prs, _, err := s.FetchCrossRepoPRs("is:open", 20)
+				return prs, err
+			},
+			func(fs ...fixturePR) []PR {
+				rows := []PR{}
+				for _, f := range fs {
+					rows = append(rows, f.want())
+				}
+				return mergeCrossRepo(20, rows, rows)
+			},
+		},
+	}
+
+	for _, rd := range reads {
+		// fresh runs the fresh read against a rig warmed with pr7 and pr8 and
+		// then switched to pr7b's facts.
+		fresh := func(t *testing.T, r *overlapRig) []PR {
+			t.Helper()
+			got, err := rd.read(r.src.fresh())
+			if err != nil {
+				t.Fatalf("fresh read: %v", err)
+			}
+			if n := r.ghl.count("list"); n != 0 {
+				t.Errorf("GitHub list requests = %d, want 0", n)
+			}
+			return got
+		}
+		warm := func(t *testing.T, r *overlapRig) {
+			t.Helper()
+			if _, err := rd.read(r.src); err != nil {
+				t.Fatalf("warm read: %v", err)
+			}
+		}
+		checkRows := func(t *testing.T, got []PR, want ...fixturePR) {
+			t.Helper()
+			if w := rd.want(want...); !reflect.DeepEqual(got, w) {
+				t.Errorf("rows = %+v, want %+v", got, w)
+			}
+		}
+		checkRequests := func(t *testing.T, r *overlapRig, want ...[]PRRef) {
+			t.Helper()
+			if got := stackRequests(r.ghl); !reflect.DeepEqual(got, want) {
+				t.Errorf("stack requests = %v, want %v", got, want)
+			}
+		}
+		both := []PRRef{pr7.ref(), pr8.ref()}
+
+		t.Run(rd.name+" starts the lookup alongside the search", func(t *testing.T) {
+			r := newOverlapRig(t, pr7, pr8)
+			warm(t, r)
+			r.switchTo(pr7b, pr8, pr9, pr10)
+			r.arm()
+			got := fresh(t, r)
+			checkRows(t, got, pr7b, pr8)
+			checkRequests(t, r, both)
+		})
+
+		t.Run(rd.name+" looks up only a row the search adds after the prefetch", func(t *testing.T) {
+			r := newOverlapRig(t, pr7, pr8)
+			warm(t, r)
+			r.switchTo(pr7b, pr8, pr9, pr10)
+			r.mu.Lock()
+			r.main = []fixturePR{pr7, pr8, pr9}
+			r.mu.Unlock()
+			r.arm()
+			got := fresh(t, r)
+			checkRows(t, got, pr7b, pr8, pr9)
+			checkRequests(t, r, both, []PRRef{pr9.ref()})
+		})
+
+		t.Run(rd.name+" prefetches only the refs its own query served", func(t *testing.T) {
+			r := newOverlapRig(t, pr7, pr8)
+			r.mu.Lock()
+			r.other = []fixturePR{pr10}
+			r.mu.Unlock()
+			warm(t, r)
+			if _, _, err := r.src.FetchPRs("is:draft", 20); err != nil {
+				t.Fatalf("warm unrelated read: %v", err)
+			}
+			r.switchTo(pr7b, pr8, pr9, pr10)
+			r.arm()
+			got := fresh(t, r)
+			checkRows(t, got, pr7b, pr8)
+			checkRequests(t, r, both)
+		})
+
+		t.Run(rd.name+" looks the refs up again when the prefetch fails", func(t *testing.T) {
+			r := newOverlapRig(t, pr7, pr8)
+			warm(t, r)
+			r.switchTo(pr7b, pr8, pr9, pr10)
+			r.mu.Lock()
+			r.failFirst = true
+			r.mu.Unlock()
+			r.arm()
+			got := fresh(t, r)
+			checkRows(t, got, pr7b, pr8)
+			checkRequests(t, r, both, both)
+		})
+
+		t.Run(rd.name+" looks up a row that changed during the search after it", func(t *testing.T) {
+			r := newOverlapRig(t, pr7, pr8)
+			warm(t, r)
+			r.switchTo(pr7b, pr8, pr9, pr10)
+			r.mu.Lock()
+			r.main = []fixturePR{pr7, pr8b}
+			r.onSearch = func() { r.switchTo(pr7b, pr8b, pr9, pr10) }
+			r.mu.Unlock()
+			r.arm()
+			got := fresh(t, r)
+			checkRows(t, got, pr7b, pr8b)
+			checkRequests(t, r, both, []PRRef{pr8.ref()})
+		})
+	}
 }
 
 func TestForgedFallbackSeedsStackMemo(t *testing.T) {
