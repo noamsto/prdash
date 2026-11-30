@@ -38,6 +38,8 @@ type ForgedSource struct {
 
 var errNoCache = errors.New("forged: no cached read for this request")
 
+var errChecksOmitted = errors.New("forged: checks not fetched")
+
 type forgedIndex struct {
 	mu    sync.Mutex
 	byID  map[string]PRRef      // node ID → ref, from every list served
@@ -119,7 +121,12 @@ func (s ForgedSource) miss(err error, fallback func() ([]PR, []byte, error)) ([]
 	return fallback()
 }
 
-func (s ForgedSource) opts() client.ReadOptions { return client.ReadOptions{MaxAge: s.maxAge} }
+// opts asks the daemon for check data on every list read: without include=checks
+// it omits the rollup (checks.omitted, no runs), matching GraphSource's list
+// queries, which already fetch it.
+func (s ForgedSource) opts() client.ReadOptions {
+	return client.ReadOptions{MaxAge: s.maxAge, Checks: true}
+}
 
 func (s ForgedSource) FetchPRs(filter string, limit int) ([]PR, []byte, error) {
 	if s.graph.repo == "" {
@@ -205,11 +212,15 @@ func (s ForgedSource) record(prs []PR) {
 func (s ForgedSource) FetchChecks(refs []PRRef) (map[PRRef][]Check, error) {
 	out := make(map[PRRef][]Check, len(refs))
 	var mu sync.Mutex
-	o := client.ReadOptions{MaxAge: s.maxAge, Focus: true}
+	o := client.ReadOptions{MaxAge: s.maxAge, Focus: true, Checks: true}
 	missed := forEachRef(refs, func(ctx context.Context, ref PRRef) error {
 		c, err := s.change(ctx, ref, o)
 		if err != nil {
 			return err
+		}
+		// Omitted means not fetched, not "no checks": storing its empty rollup would blank the row's CI.
+		if c.Checks.Omitted {
+			return errChecksOmitted
 		}
 		mu.Lock()
 		out[ref] = mapForgedChecks(c.Checks.Runs)

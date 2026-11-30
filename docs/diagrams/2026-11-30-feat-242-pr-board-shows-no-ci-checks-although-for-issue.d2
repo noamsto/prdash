@@ -1,0 +1,15 @@
+direction: right
+
+daemon: "forged daemon\ncache" { shape: cylinder }
+search: "ForgedSource.opts()\nSearch: FetchPRs,\nFetchCrossRepoPRs"
+change: "ForgedSource.FetchChecks\nChange (Focus)"
+map: "mapForgedPR /\nmapForgedChecks"
+board: "board rows\nCI column"
+apply: "PRSection.ApplyChecks\nChecks tab" { class: warn }
+
+search -> daemon: "no include=checks" { class: warn }
+change -> daemon: "no include=checks" { class: warn }
+daemon -> map: "checks.omitted\nRuns empty" { class: warn }
+map -> board: "empty rollup" { class: warn }
+map -> apply: "empty rollup" { class: warn }
+apply -> board: "overwrites rows:\nNo checks." { class: warn }
