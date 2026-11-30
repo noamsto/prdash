@@ -299,6 +299,80 @@ func TestFlushKeepsLoadedEntriesWhenDiskIsUnreadable(t *testing.T) {
 	}
 }
 
+func holdLock(t *testing.T, path string) (release func()) {
+	t.Helper()
+	holder, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Flock(int(holder.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	return func() { _ = holder.Close() }
+}
+
+func TestFlushMergesDiskWhenLockHeld(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "results-cache.json")
+	c1 := Open(path)
+	c2 := Open(path)
+	c2.Set("other", json.RawMessage(`[2]`))
+	c2.Flush()
+
+	release := holdLock(t, path)
+	defer release()
+	c1.lockWait = 50 * time.Millisecond
+	c1.Set("k", json.RawMessage(`[1]`))
+	c1.Flush()
+
+	got := Open(path)
+	for _, k := range []string{"other", "k"} {
+		if _, ok := got.Get(k); !ok {
+			t.Errorf("key %q missing: a flush without the lock must still merge the disk map", k)
+		}
+	}
+}
+
+func TestFlushWaitsForInFlightTimerFlush(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "results-cache.json")
+	release := holdLock(t, path)
+	defer release()
+
+	c := Open(path)
+	c.lockWait = 3 * time.Second
+	c.Set("k", json.RawMessage(`[1]`))
+	// The debounce flush has taken the dirty set once it is blocked in lock().
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		c.mu.Lock()
+		taken := !c.dirty
+		c.mu.Unlock()
+		if taken {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("timer flush never started")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	done := make(chan struct{})
+	go func() { c.Flush(); close(done) }()
+	select {
+	case <-done:
+		t.Fatal("Flush returned while an earlier flush still held the lock: it can't promise the key is on disk")
+	case <-time.After(300 * time.Millisecond):
+	}
+	release()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Flush never returned after the lock was released")
+	}
+	if _, ok := Open(path).Get("k"); !ok {
+		t.Fatal("key missing from disk after Flush returned")
+	}
+}
+
 func TestConcurrentSetAndFlushKeepEveryKey(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "results-cache.json")
 	c := Open(path)

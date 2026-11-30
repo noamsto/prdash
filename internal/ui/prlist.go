@@ -1833,7 +1833,12 @@ func (m *Model) repoSectionsFetched(msg sectionsFetchedMsg) tea.Cmd {
 		rest := slices.DeleteFunc(slices.Clone(m.crossPRs), func(p gh.PR) bool { return strings.EqualFold(p.Repo, msg.repo) })
 		m.crossPRs = append(rest, msg.cross...)
 	}
-	m.clearFetchErr()
+	if strings.EqualFold(msg.repo, m.repo) {
+		m.clearFetchErr()
+	} else {
+		// Only the cross search re-ran; the launch repo's rows still predate the failure.
+		m.err = nil
+	}
 	m.loaded = true
 	m.paintSectionsScoped(review, reviewed, open, m.crossPRs, m.viewerLogin, true, false, msg.repo)
 	if m.expanded && m.section.Len() == 0 {
@@ -4263,7 +4268,7 @@ func (m Model) header() string {
 	}
 	repo := truncateLeft(m.repoLabel(), budget(spin))
 	h := headerStyle.Render("  "+repo) + boards + spin
-	h += m.statusBadge(m.width - lipgloss.Width(h) - staleMin)
+	h += m.statusBadge(m.width - lipgloss.Width(h) - lipgloss.Width(sel) - staleMin)
 	h += sel
 	h += m.staleSegment(m.width - lipgloss.Width(h))
 	// Last, right-aligned, and out of whatever the badge and selection count left
@@ -4329,19 +4334,19 @@ func (m Model) statusBadge(avail int) string {
 	if s == nil {
 		return ""
 	}
+	if avail < 6 {
+		return "" // not even the bare glyph fits without overflowing the line
+	}
+	// 6 = the "  " prefix (2) + badgeBase's Padding(0, 1) (2) + the glyph and
+	// its space (2), all fixed cells around the truncated text within avail.
 	switch {
 	case !s.settled:
 		spin := spinnerFrames[m.spinnerFrame%len(spinnerFrames)]
-		return "  " + runBadgeStyle.Render(spin+" "+s.run+"…")
+		return "  " + runBadgeStyle.Render(spin+" "+truncate(s.run+"…", avail-6))
 	case s.err != nil:
-		if avail < 6 {
-			return "" // not even the bare "✗" fits without overflowing the line
-		}
-		// 6 = the "  " prefix (2) + badgeBase's Padding(0, 1) (2) + "✗ " (2),
-		// all fixed cells around the truncated text within avail.
-		return "  " + failBadgeStyle.Render("✗ "+truncate(s.fail, max(0, avail-6)))
+		return "  " + failBadgeStyle.Render("✗ "+truncate(s.fail, avail-6))
 	default:
-		return "  " + passBadgeStyle.Render("✓ "+s.ok)
+		return "  " + passBadgeStyle.Render("✓ "+truncate(s.ok, avail-6))
 	}
 }
 

@@ -182,13 +182,12 @@ func (c *Cache) flush() {
 
 	unlock, err := c.lock()
 	if err != nil {
-		slog.Debug("cache lock unavailable, writing without merge", "err", err)
+		slog.Debug("cache lock unavailable, merging without it", "err", err)
 	}
-	merged := all
 	if err == nil {
 		defer unlock()
-		merged = c.mergeOnDisk(mine, all)
 	}
+	merged := c.mergeOnDisk(mine, all)
 	b, err := json.Marshal(merged)
 	if err == nil {
 		err = c.writeFile(b)

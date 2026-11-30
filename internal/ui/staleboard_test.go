@@ -222,36 +222,47 @@ func TestRateLimitSuppressesBackgroundRefresh(t *testing.T) {
 }
 
 func TestHeaderKeepsStaleMarkerWithinWidth(t *testing.T) {
+	badges := map[string]*actionStat{
+		"none": nil,
+		"fail": {settled: true, err: errors.New("x"), fail: "merge failed: branch protection prevents this"},
+		"run":  {run: "merging 3 PRs"},
+		"ok":   {settled: true, ok: "merged 3 PRs"},
+	}
 	repos := []string{"acme-corporation/platform-services-monorepo", "noamsto/nix-amd-ai"}
 	for _, repo := range repos {
 		for _, width := range []int{40, 60, 80, 120} {
 			for _, limited := range []bool{false, true} {
-				for _, badge := range []bool{false, true} {
-					m := staleModel(nil)
-					m.SetRepo(repo)
-					m.width = width
-					m.fetchErr = errors.New("search down")
-					until := time.Now().Add(15 * time.Minute).Truncate(time.Minute)
-					if limited {
-						m.rateUntil = until
-					}
-					if badge {
-						m.actionStatus = &actionStat{settled: true, err: errors.New("x"), fail: "merge failed: branch protection prevents this"}
-					}
-					h := m.header()
-					plain := ansi.Strip(h)
-					name := fmt.Sprintf("%s w=%d limited=%v badge=%v", repo, width, limited, badge)
-					if w := lipgloss.Width(h); w > width {
-						t.Errorf("%s: header width %d > %d: %q", name, w, width, plain)
-					}
-					if lipgloss.Height(h) != 1 {
-						t.Errorf("%s: header height %d, want 1", name, lipgloss.Height(h))
-					}
-					if !strings.Contains(plain, "stale") {
-						t.Errorf("%s: header lacks stale marker: %q", name, plain)
-					}
-					if limited && width >= 80 && !strings.Contains(plain, until.Format("15:04")) {
-						t.Errorf("%s: header lacks retry time %s: %q", name, until.Format("15:04"), plain)
+				for _, selected := range []bool{false, true} {
+					for badgeName, badge := range badges {
+						m := staleModel(nil)
+						m.SetRepo(repo)
+						m.width = width
+						m.fetchErr = errors.New("search down")
+						until := time.Now().Add(15 * time.Minute).Truncate(time.Minute)
+						if limited {
+							m.rateUntil = until
+						}
+						m.actionStatus = badge
+						if selected {
+							for i := 1; i <= 3; i++ {
+								m.sel.toggle(i)
+							}
+						}
+						h := m.header()
+						plain := ansi.Strip(h)
+						name := fmt.Sprintf("%s w=%d limited=%v sel=%v badge=%s", repo, width, limited, selected, badgeName)
+						if w := lipgloss.Width(h); w > width {
+							t.Errorf("%s: header width %d > %d: %q", name, w, width, plain)
+						}
+						if lipgloss.Height(h) != 1 {
+							t.Errorf("%s: header height %d, want 1", name, lipgloss.Height(h))
+						}
+						if minW := map[bool]int{false: 30, true: 38}[selected]; width >= minW && !strings.Contains(plain, "stale") {
+							t.Errorf("%s: header lacks stale marker: %q", name, plain)
+						}
+						if limited && width >= 80 && !strings.Contains(plain, until.Format("15:04")) {
+							t.Errorf("%s: header lacks retry time %s: %q", name, until.Format("15:04"), plain)
+						}
 					}
 				}
 			}
@@ -268,5 +279,27 @@ func TestFetchLandingClearsRateBackoff(t *testing.T) {
 	m = got.(Model)
 	if cmd := m.backgroundRefresh(); cmd == nil {
 		t.Error("backgroundRefresh = nil after a fetch landed, want the backoff cleared")
+	}
+}
+
+func TestOtherRepoRefreshKeepsLaunchRepoStaleMark(t *testing.T) {
+	m, until := rateLimitedBoard(t)
+	if m.fetchErr == nil || m.rateUntil.IsZero() {
+		t.Fatal("setup: board should carry fetchErr and rateUntil")
+	}
+
+	got, _ := m.Update(sectionsFetchedMsg{state: "open", repo: "other/repo", replace: true, crossOK: true})
+	m = got.(Model)
+	if m.fetchErr == nil || !m.rateUntil.Equal(until) {
+		t.Errorf("fetchErr=%v rateUntil=%v after another repo's refresh, want the launch repo's stale mark and backoff kept", m.fetchErr, m.rateUntil)
+	}
+	if m.err != nil {
+		t.Errorf("err = %v, want nil", m.err)
+	}
+
+	got, _ = m.Update(sectionsFetchedMsg{state: "open", repo: "o/r", replace: true, crossOK: true})
+	m = got.(Model)
+	if m.fetchErr != nil || !m.rateUntil.IsZero() {
+		t.Errorf("fetchErr=%v rateUntil=%v after the launch repo refreshed, want both cleared", m.fetchErr, m.rateUntil)
 	}
 }
