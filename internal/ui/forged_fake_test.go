@@ -9,10 +9,13 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/noamsto/forged/client"
+	"github.com/noamsto/forged/forge"
 
+	"github.com/noamsto/prdash/internal/cache"
 	"github.com/noamsto/prdash/internal/gh"
 )
 
@@ -37,10 +40,20 @@ func (l *maxAgeLog) searches() []string {
 }
 
 // forgedSourceRecordingMaxAge builds a ForgedSource over a fake daemon that
-// answers every search with no rows. The socket lives in a short temp dir
-// because unix socket paths are capped near 108 bytes.
+// answers every search with no rows.
 func forgedSourceRecordingMaxAge(t *testing.T, repo string) (gh.ForgedSource, *maxAgeLog) {
 	t.Helper()
+	return forgedSourceServing(t, repo)
+}
+
+// forgedSourceServing builds a ForgedSource over a fake daemon that answers
+// every search with changes. The socket lives in a short temp dir because unix
+// socket paths are capped near 108 bytes.
+func forgedSourceServing(t *testing.T, repo string, changes ...forge.Change) (gh.ForgedSource, *maxAgeLog) {
+	t.Helper()
+	if changes == nil {
+		changes = []forge.Change{}
+	}
 	d, err := os.MkdirTemp("", "fgd")
 	if err != nil {
 		t.Fatal(err)
@@ -58,7 +71,7 @@ func forgedSourceRecordingMaxAge(t *testing.T, repo string) (gh.ForgedSource, *m
 		log.queries = append(log.queries, r.URL.Query().Get("q"))
 		log.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"changes": []any{}})
+		_ = json.NewEncoder(w).Encode(map[string]any{"changes": changes})
 	})
 	srv := httptest.NewUnstartedServer(mux)
 	_ = srv.Listener.Close()
@@ -109,5 +122,33 @@ func TestReplaceFetchReadsFreshThroughForged(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestForgedServedListPersistsAcrossSessions: a list the daemon served must
+// reach the disk cache and paint a fresh session's board.
+func TestForgedServedListPersistsAcrossSessions(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "results-cache.json")
+	repo, _ := forge.ParseRepo("a/x")
+	src, _ := forgedSourceServing(t, "a/x", forge.Change{
+		ID: "PR_7", Repo: repo, Number: 7, Title: "served", State: forge.StateOpen,
+		URL: "https://github.com/a/x/pull/7", UpdatedAt: time.Now(),
+	})
+
+	c := cache.Open(path)
+	m := NewModel("/repo", "is:open", c)
+	m.SetRepo("a/x")
+	m.SetPRSource(src)
+	got, _ := m.Update(m.sectionsFetchCmd(true)())
+	if n := got.(Model).section.Len(); n != 1 {
+		t.Fatalf("session one shows %d rows, want 1", n)
+	}
+	c.Flush()
+
+	m2 := NewModel("/repo", "is:open", cache.Open(path))
+	m2.SetRepo("a/x")
+	m2.Hydrate()
+	if n := m2.section.Len(); n != 1 {
+		t.Errorf("fresh session hydrates %d rows, want 1", n)
 	}
 }

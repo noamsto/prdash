@@ -58,6 +58,9 @@ type Model struct {
 	runsSource        gh.RunsSource        // repo-wide workflow-run listing backend
 	rateSource        gh.RateSource        // API rate-limit budgets, scraped off responses the other backends make
 	rate              gh.RateSnapshot      // last sampled budget; the zero value is "nothing observed yet"
+	fetchErr          error                // last list-fetch failure while rows stay on screen (they predate it); nil once a fetch lands
+	rateUntil         time.Time            // background fetches wait until here after a rate-limit failure
+	peekStale         bool                 // hydrate reads Stale-marked disk entries too (set only by hydratePeek)
 	rowText           []string             // renderList per-row cache: rendered string per shown index
 	rowSig            []rowKey             // the inputs each rowText was rendered under; a miss re-renders that row
 	rowGen            int                  // bumped whenever the shown set/content changes (applyFilter), invalidating rowText
@@ -1359,7 +1362,7 @@ func prKey(repo, filter string, limit int) string {
 
 // cachedPRs returns the cached PR list for a filter, if present and parseable.
 func (m *Model) cachedPRs(filter string, limit int) ([]gh.PR, bool) {
-	e, ok := m.cache.Get(prKey(m.repo, filter, limit))
+	e, ok := m.cacheEntry(prKey(m.repo, filter, limit))
 	if !ok {
 		return []gh.PR{}, false
 	}
@@ -1410,7 +1413,7 @@ func issueKey(repo, filter string, limit int) string {
 }
 
 func (m *Model) cachedIssues(filter string, limit int) ([]gh.Issue, bool) {
-	e, ok := m.cache.Get(issueKey(m.repo, filter, limit))
+	e, ok := m.cacheEntry(issueKey(m.repo, filter, limit))
 	if !ok {
 		return []gh.Issue{}, false
 	}
@@ -1423,6 +1426,23 @@ func (m *Model) cachedIssues(filter string, limit int) ([]gh.Issue, bool) {
 		is = []gh.Issue{}
 	}
 	return is, true
+}
+
+// cacheEntry reads a list entry, including Stale-marked ones while hydratePeek
+// runs.
+func (m *Model) cacheEntry(key string) (cache.Entry, bool) {
+	if m.peekStale {
+		return m.cache.Peek(key)
+	}
+	return m.cache.Get(key)
+}
+
+// hydratePeek is hydrate for the fetch-error path: it also reads entries a
+// mutation marked Stale, and counts as a hit only when it painted a row.
+func (m *Model) hydratePeek() bool {
+	m.peekStale = true
+	defer func() { m.peekStale = false }()
+	return m.hydrate() && m.section.Len() > 0
 }
 
 // hydrate paints rows for the current view from the cache, reporting whether it
@@ -1813,7 +1833,7 @@ func (m *Model) repoSectionsFetched(msg sectionsFetchedMsg) tea.Cmd {
 		rest := slices.DeleteFunc(slices.Clone(m.crossPRs), func(p gh.PR) bool { return strings.EqualFold(p.Repo, msg.repo) })
 		m.crossPRs = append(rest, msg.cross...)
 	}
-	m.err = nil
+	m.clearFetchErr()
 	m.loaded = true
 	m.paintSectionsScoped(review, reviewed, open, m.crossPRs, m.viewerLogin, true, false, msg.repo)
 	if m.expanded && m.section.Len() == 0 {
@@ -2151,7 +2171,28 @@ func (m Model) pollChecksCmd() tea.Cmd {
 // backgroundRefresh silently reconciles the current view without clearing rows —
 // the same fetch path as a filter switch, minus the row reset.
 func (m *Model) backgroundRefresh() tea.Cmd {
+	if m.rateLimited() {
+		return nil
+	}
 	return m.refreshCmd(false)
+}
+
+// rateLimited reports whether a rate-limit failure told background fetches to
+// wait; requested refreshes (ctrl+r, filter switch) ignore it.
+func (m Model) rateLimited() bool { return m.clock().Before(m.rateUntil) }
+
+func (m *Model) clearFetchErr() { m.err, m.fetchErr = nil, nil }
+
+// rateLimitedUntil is the rate source's own view of the wait, when it keeps one.
+func (m Model) rateLimitedUntil() time.Time {
+	if s, ok := m.rateSource.(interface{ RateLimitedUntil() time.Time }); ok {
+		return s.RateLimitedUntil()
+	}
+	return time.Time{}
+}
+
+func rateRetryTick(until time.Time) tea.Cmd {
+	return tea.Tick(time.Until(until), func(time.Time) tea.Msg { return rateRetryMsg{until: until} })
 }
 
 // listFetchCmd returns the right fetch cmd for the current PR-mode board:
@@ -2275,7 +2316,7 @@ func (m *Model) cycleBoard(step int) tea.Cmd {
 	m.previewMax = false
 	m.previewOffset = 0
 	m.expanded = false
-	m.err = nil
+	m.clearFetchErr()
 	m.detailSeq++ // cancel any in-flight detail debounce/fetch for the old board
 
 	return m.switchToFilter() // resets cursor + selection, hydrates, fetches
@@ -2523,7 +2564,7 @@ func (m Model) updateMsg(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil // background prewarm of another preset: cache only
 		}
 		m.refreshing = false
-		m.err = nil
+		m.clearFetchErr()
 		m.loaded = true
 		m.paintPRs(msg.prs, msg.replace) // the paint carries the selection over by number
 		if m.expanded && m.section.Len() == 0 {
@@ -2543,7 +2584,7 @@ func (m Model) updateMsg(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil // background prewarm of another issue filter
 		}
 		m.refreshing = false
-		m.err = nil
+		m.clearFetchErr()
 		m.loaded = true
 		m.paintIssues(msg.issues, msg.replace)
 		if m.expanded && m.section.Len() == 0 {
@@ -2577,7 +2618,7 @@ func (m Model) updateMsg(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.crossPRs = msg.cross
 		}
 		m.refreshing = false
-		m.err = nil
+		m.clearFetchErr()
 		m.loaded = true
 		m.paintSections(msg.review, msg.reviewed, msg.open, m.crossPRs, m.viewerLogin, msg.replace, msg.launch)
 		if m.expanded && m.section.Len() == 0 {
@@ -2609,7 +2650,7 @@ func (m Model) updateMsg(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil // launch prewarm while on the PR board: cache only
 		}
 		m.refreshing = false
-		m.err = nil
+		m.clearFetchErr()
 		m.loaded = true
 		m.paintIssueSections(msg.assigned, msg.authored, msg.open, m.viewerLogin, msg.replace)
 		if m.expanded && m.section.Len() == 0 {
@@ -2722,8 +2763,33 @@ func (m Model) updateMsg(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.renderList() // repaint the viewport; the m.err path skips it via board()
 			return m, nil
 		}
-		m.err = msg.err
-		return m, nil
+		failure := msg.err
+		var cmd tea.Cmd
+		if until, limited := gh.RateLimitRetry(msg.err, m.rateLimitedUntil(), m.clock()); limited {
+			if !until.Equal(m.rateUntil) {
+				cmd = rateRetryTick(until)
+			}
+			m.rateUntil = until
+			if msg.filter != "" {
+				failure = errors.New(rateLimitText(until))
+			}
+		}
+		if msg.filter == "" {
+			m.err = msg.err
+			return m, cmd
+		}
+		if m.section.Len() == 0 && !m.hydratePeek() {
+			m.err = failure
+			return m, cmd
+		}
+		m.err, m.fetchErr, m.loaded = nil, msg.err, true
+		return m, cmd
+	case rateRetryMsg:
+		if !msg.until.Equal(m.rateUntil) {
+			return m, nil // a later backoff superseded this one
+		}
+		m.rateUntil = time.Time{}
+		return m, m.backgroundRefresh()
 	case membersFetchedMsg:
 		if m.cache != nil {
 			m.cache.Set(membersKey(msg.repo), msg.raw)
@@ -2881,6 +2947,9 @@ func (m Model) updateMsg(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// Idle: keep ticking so a key resumes us, but skip the fetch. The loop no
 			// longer self-retires while paused — anyChecksRunning() only goes false via
 			// a fetch that lands — so it re-arms until a backgroundRefresh settles it.
+			return m, checksPollTick(m.checksPollDelay())
+		}
+		if m.rateLimited() {
 			return m, checksPollTick(m.checksPollDelay())
 		}
 		m.pollQuietBeats++
@@ -4184,6 +4253,7 @@ func (m Model) header() string {
 	h := headerStyle.Render("  "+repo) + boards + spin
 	h += m.statusBadge(m.width - lipgloss.Width(h))
 	h += sel
+	h += m.staleSegment(m.width - lipgloss.Width(h))
 	// Last, right-aligned, and out of whatever the badge and selection count left
 	// over: the API budget is the header's lowest-priority element and the first
 	// to go when the terminal narrows.
@@ -4191,6 +4261,23 @@ func (m Model) header() string {
 		h += strings.Repeat(" ", m.width-lipgloss.Width(h)-lipgloss.Width(seg)) + seg
 	}
 	return h
+}
+
+func rateLimitText(until time.Time) string {
+	return "rate limited, retrying at " + until.Format("15:04")
+}
+
+// staleSegment warns that the rows shown predate a failed fetch, on the one
+// header line: it is clipped to avail, never wrapped.
+func (m Model) staleSegment(avail int) string {
+	if m.fetchErr == nil {
+		return ""
+	}
+	reason := strings.Join(strings.Fields(m.fetchErr.Error()), " ")
+	if m.rateLimited() {
+		reason = rateLimitText(m.rateUntil)
+	}
+	return "  " + failStyle.Render(truncate(warnGlyph+" stale · "+reason, avail-2))
 }
 
 // statusBadge renders the transient inline-action badge (spinner while running,
