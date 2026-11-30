@@ -252,7 +252,8 @@ func (c *Cache) readDisk() (map[string]Entry, error) {
 }
 
 // lock takes an exclusive flock on filePath+".lock", retrying while another
-// session holds it until the lock timeout; any other flock error fails at once. The returned func releases it.
+// session holds it until the lock timeout; any other flock error fails at once.
+// The returned func releases it.
 func (c *Cache) lock() (func(), error) {
 	if err := os.MkdirAll(filepath.Dir(c.filePath), 0o750); err != nil {
 		return nil, err
