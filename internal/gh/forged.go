@@ -71,8 +71,8 @@ func NewForgedSource(graph GraphSource, fc *client.Client) ForgedSource {
 	}}
 }
 
-// fresh returns a view that forces synchronous upstream reads and stack
-// lookups, the lookup overlapping the search, sharing s's index.
+// fresh returns a view that forces upstream reads and stack lookups (the
+// lookup overlapping the search), sharing s's index.
 func (s ForgedSource) fresh() ForgedSource {
 	s.maxAge = new(time.Duration(0))
 	return s
