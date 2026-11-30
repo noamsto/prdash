@@ -1833,11 +1833,9 @@ func (m *Model) repoSectionsFetched(msg sectionsFetchedMsg) tea.Cmd {
 		rest := slices.DeleteFunc(slices.Clone(m.crossPRs), func(p gh.PR) bool { return strings.EqualFold(p.Repo, msg.repo) })
 		m.crossPRs = append(rest, msg.cross...)
 	}
+	// A cross-repo refresh must not clear the launch repo's failure: its rows still predate it.
 	if strings.EqualFold(msg.repo, m.repo) {
 		m.clearFetchErr()
-	} else {
-		// Only the cross search re-ran; the launch repo's rows still predate the failure.
-		m.err = nil
 	}
 	m.loaded = true
 	m.paintSectionsScoped(review, reviewed, open, m.crossPRs, m.viewerLogin, true, false, msg.repo)
