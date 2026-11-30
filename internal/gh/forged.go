@@ -3,6 +3,7 @@ package gh
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"sync"
 	"time"
@@ -29,7 +30,12 @@ type ForgedSource struct {
 	fc     *client.Client
 	maxAge *time.Duration // nil: daemon default; a fresh view points at zero
 	idx    *forgedIndex
+	// cacheOnly marks a cached view: it never falls back to GraphSource, so a
+	// daemon miss surfaces as an error instead of a GitHub search.
+	cacheOnly bool
 }
+
+var errNoCache = errors.New("forged: no cached read for this request")
 
 type forgedIndex struct {
 	mu    sync.Mutex
@@ -81,6 +87,37 @@ func FreshCrossRepoPRSource(s CrossRepoPRSource) CrossRepoPRSource {
 	return s
 }
 
+func (s ForgedSource) cached() ForgedSource {
+	s.cacheOnly = true
+	return s
+}
+
+// CachedPRSource returns a cache-only view of a ForgedSource; ok is false for
+// any other source.
+func CachedPRSource(s PRSource) (PRSource, bool) {
+	if fs, ok := s.(ForgedSource); ok {
+		return fs.cached(), true
+	}
+	return nil, false
+}
+
+// CachedCrossRepoPRSource is CachedPRSource for the cross-repo search.
+func CachedCrossRepoPRSource(s CrossRepoPRSource) (CrossRepoPRSource, bool) {
+	if fs, ok := s.(ForgedSource); ok {
+		return fs.cached(), true
+	}
+	return nil, false
+}
+
+// miss answers a list read the daemon could not serve: GraphSource's result,
+// or err on a cached view.
+func (s ForgedSource) miss(err error, fallback func() ([]PR, []byte, error)) ([]PR, []byte, error) {
+	if s.cacheOnly {
+		return nil, nil, err
+	}
+	return fallback()
+}
+
 func (s ForgedSource) opts() client.ReadOptions { return client.ReadOptions{MaxAge: s.maxAge} }
 
 func (s ForgedSource) FetchPRs(filter string, limit int) ([]PR, []byte, error) {
@@ -89,14 +126,14 @@ func (s ForgedSource) FetchPRs(filter string, limit int) ([]PR, []byte, error) {
 	}
 	fallback := func() ([]PR, []byte, error) { return s.graphServed(s.graph.FetchPRs(filter, limit)) }
 	if limit > forgedSearchMax {
-		return fallback()
+		return s.miss(errNoCache, fallback)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), forgedReadTimeout)
 	defer cancel()
 	q := repoPRQuery(s.graph.repo, filter)
 	changes, err := s.fc.Search(ctx, "github", q, limit, s.opts())
 	if err != nil {
-		return fallback()
+		return s.miss(err, fallback)
 	}
 	return s.serve(mapForgedPRs(changes))
 }
@@ -107,7 +144,7 @@ func (s ForgedSource) FetchPRs(filter string, limit int) ([]PR, []byte, error) {
 func (s ForgedSource) FetchCrossRepoPRs(filter string, limit int) ([]PR, []byte, error) {
 	fallback := func() ([]PR, []byte, error) { return s.graphServed(s.graph.FetchCrossRepoPRs(filter, limit)) }
 	if limit > forgedSearchMax {
-		return fallback()
+		return s.miss(errNoCache, fallback)
 	}
 	authoredQ, ownedQ := crossRepoQueries(s.graph.repo, filter)
 	ctx, cancel := context.WithTimeout(context.Background(), forgedReadTimeout)
@@ -121,7 +158,7 @@ func (s ForgedSource) FetchCrossRepoPRs(filter string, limit int) ([]PR, []byte,
 	wg.Go(func() { owned, ownedErr = s.fc.Search(ctx, "github", ownedQ, limit, s.opts()) })
 	wg.Wait()
 	if authoredErr != nil || ownedErr != nil {
-		return fallback()
+		return s.miss(errors.Join(authoredErr, ownedErr), fallback)
 	}
 	return s.serve(mergeCrossRepo(limit, append(mapForgedPRs(authored), mapForgedPRs(owned)...)))
 }

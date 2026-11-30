@@ -20,6 +20,8 @@ type prsFetchedMsg struct {
 	prs     []gh.PR
 	raw     []byte
 	replace bool // requested (ctrl+r, filter/tab switch) vs. an unrequested background reconcile
+	seq     int  // the by-name refresh this result belongs to; 0 for any other fetch
+	cached  bool // the daemon's cached answer, painted ahead of the fresh read; see asCached
 }
 
 type issuesFetchedMsg struct {
@@ -43,6 +45,8 @@ type sectionsFetchedMsg struct {
 	replace                         bool   // requested (ctrl+r, filter/tab switch) vs. an unrequested background reconcile
 	launch                          bool   // the startup reconcile; see launchFetchCmds
 	repo                            string // a per-repo refresh: only this repo's rows are in the message
+	seq                             int    // the by-name refresh this result belongs to; 0 for any other fetch
+	cached                          bool   // the daemon's cached answer, painted ahead of the fresh read; see asCached
 }
 
 // issueSectionsFetchedMsg carries the three halves of the issue sections view
@@ -85,6 +89,7 @@ type fetchFailedMsg struct {
 	// opposed to an unrequested background reconcile, which can fail while the
 	// replace is still in flight and must not release its cursor pin.
 	replace bool
+	seq     int // the by-name refresh this failure belongs to; 0 for any other fetch
 }
 
 // rateRetryMsg fires when a rate-limit backoff ends; a newer backoff
