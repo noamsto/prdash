@@ -54,8 +54,8 @@ github.com/microcosm-cc/bluemonday v1.0.27 h1:MpEUotklkwCSLeH+Qdx1VJgNqLlpY2KXwX
 github.com/microcosm-cc/bluemonday v1.0.27/go.mod h1:jFi9vgW+H7c3V0lb6nR74Ib/DIB5OBs92Dimizgw2cA=
 github.com/muesli/cancelreader v0.2.2 h1:3I4Kt4BQjOR54NavqnDogx/MIoWBFa0StPA8ELUXHmA=
 github.com/muesli/cancelreader v0.2.2/go.mod h1:3XuTXfFS2VjM+HTLZY9Ak0l6eUKfijIfMUZ4EgX0QYo=
-github.com/noamsto/forged v0.0.0-20261129135257-03c2e01ce56b h1:z4ytWXwhwKsiWSFBewGQf9uH8p/cdpSmaljwkLt2zoE=
-github.com/noamsto/forged v0.0.0-20261129135257-03c2e01ce56b/go.mod h1:AHpJ5ktUCTZnhNH/CBjWrFJCWUqYirXR0Qq5qZDcebw=
+github.com/noamsto/forged v0.0.0-20261130105543-688f8f5d5155 h1:CuEBbyISWXU8ij8shD063K7BX+05MfYaLKznK9m2vac=
+github.com/noamsto/forged v0.0.0-20261130105543-688f8f5d5155/go.mod h1:AHpJ5ktUCTZnhNH/CBjWrFJCWUqYirXR0Qq5qZDcebw=
 github.com/noamsto/themestate v0.1.0 h1:KGhXINT50kJ1cgEwVC494m3jEs2jHiDBmMqFdss5z9U=
 github.com/noamsto/themestate v0.1.0/go.mod h1:GLYse6sC0tEb9Ryh6PEuUAOA8Aechw2VAtapGQLj8xs=
 github.com/rivo/uniseg v0.4.7 h1:WUdvkW8uEhrYfLC4ZzdpI2ztxP1I582+49Oc5Mq64VQ=

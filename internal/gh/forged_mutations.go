@@ -79,13 +79,13 @@ func (s ForgedSource) mutate(prID string, do func(string) error) error {
 	return nil
 }
 
-// stackPeers returns the memoized refs in pr's repo and stack at a lower
+// stackPeers returns the served refs in pr's repo and stack at a lower
 // position.
 func (s ForgedSource) stackPeers(pr PRRef) []PRRef {
 	s.idx.mu.Lock()
 	defer s.idx.mu.Unlock()
-	var target stackMemo
-	for id, m := range s.idx.stacks {
+	var target stackEntry
+	for id, m := range s.idx.stack {
 		if s.idx.byID[id] == pr {
 			target = m
 			break
@@ -95,7 +95,7 @@ func (s ForgedSource) stackPeers(pr PRRef) []PRRef {
 		return nil
 	}
 	var peers []PRRef
-	for id, m := range s.idx.stacks {
+	for id, m := range s.idx.stack {
 		ref := s.idx.byID[id]
 		if ref.Repo == pr.Repo && m.stack != nil && m.stack.Number == target.stack.Number && m.position < target.position {
 			peers = append(peers, ref)

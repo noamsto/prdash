@@ -54,6 +54,10 @@ func mapForgedPR(c forge.Change) PR {
 			Login string `json:"login"`
 		}{Login: a.Login})
 	}
+	if c.Stack != nil {
+		p.Stack = &PRStack{Number: c.Stack.Number, Size: c.Stack.Size, BaseRefName: c.Stack.BaseRef}
+		p.StackPosition = c.Stack.Position
+	}
 	p.StatusCheckRollup = mapForgedChecks(c.Checks.Runs)
 	sanitize(&p)
 	return p

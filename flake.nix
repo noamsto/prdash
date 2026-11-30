@@ -27,7 +27,7 @@
         # The same dependency pin the binary is built with. buildGoModule wires
         # GOPATH/GOMODCACHE to a fetched, read-only module cache, so the
         # static-analysis checks run offline in the Nix sandbox.
-        vendorHash = "sha256-EE3SJ9eASLlw50b4wWavkntwLZ1hDpfac1KjvwAQOck=";
+        vendorHash = "sha256-os481xkB2IWcQI/7XlCWAMRbc65PC/IU0EdpG212+Rs=";
       in {
         packages.prdash = pkgs.buildGoModule {
           pname = "prdash";

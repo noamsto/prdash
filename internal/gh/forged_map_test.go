@@ -72,7 +72,14 @@ func TestMapForgedPR_Fields(t *testing.T) {
 		t.Errorf("labels: %+v", p.Labels)
 	}
 	if p.Stack != nil || p.StackPosition != 0 {
-		t.Errorf("stack must be left for the stack lookup: %+v %d", p.Stack, p.StackPosition)
+		t.Errorf("non-stacked change must have no stack: %+v %d", p.Stack, p.StackPosition)
+	}
+}
+
+func TestMapForgedPR_Stack(t *testing.T) {
+	p := mapForgedPR(forge.Change{Stack: &forge.Stack{Number: 3, Size: 2, BaseRef: "main", Position: 2}})
+	if want := (&PRStack{Number: 3, Size: 2, BaseRefName: "main"}); !reflect.DeepEqual(p.Stack, want) || p.StackPosition != 2 {
+		t.Errorf("stack = %+v position %d", p.Stack, p.StackPosition)
 	}
 }
 
