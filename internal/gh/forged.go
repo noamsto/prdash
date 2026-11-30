@@ -119,7 +119,12 @@ func (s ForgedSource) miss(err error, fallback func() ([]PR, []byte, error)) ([]
 	return fallback()
 }
 
-func (s ForgedSource) opts() client.ReadOptions { return client.ReadOptions{MaxAge: s.maxAge} }
+// opts asks the daemon for check data on every list read: without include=checks
+// it omits the rollup (checks.omitted, no runs), matching GraphSource's list
+// queries, which already fetch it.
+func (s ForgedSource) opts() client.ReadOptions {
+	return client.ReadOptions{MaxAge: s.maxAge, Checks: true}
+}
 
 func (s ForgedSource) FetchPRs(filter string, limit int) ([]PR, []byte, error) {
 	if s.graph.repo == "" {
@@ -205,7 +210,7 @@ func (s ForgedSource) record(prs []PR) {
 func (s ForgedSource) FetchChecks(refs []PRRef) (map[PRRef][]Check, error) {
 	out := make(map[PRRef][]Check, len(refs))
 	var mu sync.Mutex
-	o := client.ReadOptions{MaxAge: s.maxAge, Focus: true}
+	o := client.ReadOptions{MaxAge: s.maxAge, Focus: true, Checks: true}
 	missed := forEachRef(refs, func(ctx context.Context, ref PRRef) error {
 		c, err := s.change(ctx, ref, o)
 		if err != nil {

@@ -111,6 +111,20 @@ func serveChanges(w http.ResponseWriter, changes ...forge.Change) {
 	_ = json.NewEncoder(w).Encode(map[string][]forge.Change{"changes": changes})
 }
 
+// serveChangesFor serves like the daemon: checks come back omitted unless the
+// request opted in with include=checks.
+func serveChangesFor(w http.ResponseWriter, r *http.Request, changes ...forge.Change) {
+	if !slices.Contains(strings.Split(r.URL.Query().Get("include"), ","), "checks") {
+		omitted := make([]forge.Change, len(changes))
+		for i, c := range changes {
+			c.Checks = forge.Checks{Omitted: true}
+			omitted[i] = c
+		}
+		changes = omitted
+	}
+	serveChanges(w, changes...)
+}
+
 // deadClient points at a socket nobody listens on: every call fails with
 // client.ErrUnavailable.
 func deadClient(t *testing.T) *client.Client {
@@ -265,6 +279,7 @@ type fixturePR struct {
 	updated time.Time
 	stack   *PRStack
 	pos     int
+	ci      bool
 }
 
 func (f fixturePR) ref() PRRef { return PRRef{f.repo, f.number} }
@@ -279,6 +294,9 @@ func (f fixturePR) change() forge.Change {
 	}
 	if f.stack != nil {
 		c.Stack = &forge.Stack{Number: f.stack.Number, Size: f.stack.Size, BaseRef: f.stack.BaseRefName, Position: f.pos}
+	}
+	if f.ci {
+		c.Checks = forge.Checks{Rollup: forge.RollupPass, Runs: []forge.CheckRun{{Kind: "check", Name: "build", Workflow: "ci", Status: "completed", Conclusion: "success", StartedAt: fxT0, CompletedAt: fxT0.Add(time.Minute)}}}
 	}
 	return c
 }
@@ -407,8 +425,10 @@ func TestForgedDaemonHTTPErrorFallsBackForLists(t *testing.T) {
 
 func TestForgedFetchPRsReadsDaemon(t *testing.T) {
 	g, ghl := fakeGitHub(t, ghServes(pr7, pr8, pr9))
-	fc, dl := fakeDaemon(t, fakeHandlers{search: func(w http.ResponseWriter, _ *http.Request) {
-		serveChanges(w, pr7.change(), pr8.change(), pr9.change())
+	c7, c8, c9 := pr7, pr8, pr9
+	c7.ci, c8.ci, c9.ci = true, true, true
+	fc, dl := fakeDaemon(t, fakeHandlers{search: func(w http.ResponseWriter, r *http.Request) {
+		serveChangesFor(w, r, c7.change(), c8.change(), c9.change())
 	}})
 	src := NewForgedSource(g, fc)
 
@@ -427,9 +447,17 @@ func TestForgedFetchPRsReadsDaemon(t *testing.T) {
 	if q.Has("max_age") {
 		t.Errorf("background read must use the daemon default max_age, got %q", q.Get("max_age"))
 	}
-	want := []PR{pr7.want(), pr8.want(), pr9.want()}
+	if !strings.Contains(q.Get("include"), "checks") {
+		t.Errorf("search include = %q, want checks", q.Get("include"))
+	}
+	want := []PR{c7.want(), c8.want(), c9.want()}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("rows = %+v, want %+v", got, want)
+	}
+	for _, p := range got {
+		if len(p.StatusCheckRollup) == 0 {
+			t.Errorf("#%d has no check rollup", p.Number)
+		}
 	}
 	if !bytes.Equal(raw, mustMarshal(t, got)) {
 		t.Error("raw must be json.Marshal(prs)")
@@ -464,16 +492,18 @@ func TestForgedFetchCrossRepoPRs(t *testing.T) {
 	up2 := fixturePR{id: "PR_u2", repo: "up/stream", number: 2, updated: fxT0.Add(time.Hour)}
 	own3 := fixturePR{id: "PR_o3", repo: "me/own", number: 3, updated: fxT0.Add(5 * time.Hour)}
 	own4 := fixturePR{id: "PR_o4", repo: "me/own", number: 4, updated: fxT0.Add(3 * time.Hour)}
+	ciOwn1, ciUp2, ciOwn3, ciOwn4 := own1, up2, own3, own4
+	ciOwn1.ci, ciUp2.ci, ciOwn3.ci, ciOwn4.ci = true, true, true, true
 	search := func(failOwned bool) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			q := r.URL.Query().Get("q")
 			switch {
 			case strings.HasSuffix(q, " author:@me"):
-				serveChanges(w, own1.change(), up2.change())
+				serveChangesFor(w, r, ciOwn1.change(), ciUp2.change())
 			case failOwned:
 				http.Error(w, `{"error":"boom"}`, http.StatusInternalServerError)
 			default:
-				serveChanges(w, own3.change(), own1.change(), own4.change())
+				serveChangesFor(w, r, ciOwn3.change(), ciOwn1.change(), ciOwn4.change())
 			}
 		}
 	}
@@ -491,12 +521,15 @@ func TestForgedFetchCrossRepoPRs(t *testing.T) {
 			if c.Query.Get("limit") != "3" {
 				t.Errorf("limit = %q, want 3", c.Query.Get("limit"))
 			}
+			if !strings.Contains(c.Query.Get("include"), "checks") {
+				t.Errorf("search include = %q, want checks", c.Query.Get("include"))
+			}
 		}
 		slices.Sort(qs)
 		if want := []string{"is:pr -repo:a/x is:open author:@me", "is:pr -repo:a/x is:open user:@me"}; !slices.Equal(qs, want) {
 			t.Errorf("search queries = %q, want %q", qs, want)
 		}
-		want := mergeCrossRepo(3, []PR{own1.want(), up2.want()}, []PR{own3.want(), own1.want(), own4.want()})
+		want := mergeCrossRepo(3, []PR{ciOwn1.want(), ciUp2.want()}, []PR{ciOwn3.want(), ciOwn1.want(), ciOwn4.want()})
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("rows = %+v, want %+v", got, want)
 		}
@@ -662,7 +695,7 @@ func changeServes(byNumber map[int]forge.Change) http.HandlerFunc {
 			http.Error(w, `{"error":"not found"}`, http.StatusNotFound)
 			return
 		}
-		serveChanges(w, c)
+		serveChangesFor(w, r, c)
 	}
 }
 
@@ -689,6 +722,9 @@ func TestForgedFetchChecksReadsDaemon(t *testing.T) {
 	for _, c := range calls {
 		q := c.Query
 		numbers = append(numbers, q.Get("number"))
+		if !strings.Contains(q.Get("include"), "checks") {
+			t.Errorf("change include = %q, want checks", q.Get("include"))
+		}
 		if q.Get("repo") != "github.com/a/x" || q.Get("focus") != "1" || q.Has("max_age") {
 			t.Errorf("change query = %v, want repo github.com/a/x, focus=1, no max_age", q)
 		}
