@@ -404,6 +404,8 @@ func TestOuterFrameWrapsBoard(t *testing.T) {
 	m := NewModel("/repo", "is:open", nil)
 	m.SetRepo("r")
 	m.SetOuterFrame(true)
+	writeState(t, "")
+	t.Cleanup(func() { applyTheme(Mocha()); preview.SetMode("dark") })
 	m.InitTheme()
 	u, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
 	m = u.(Model)
