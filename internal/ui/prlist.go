@@ -2181,7 +2181,12 @@ func (m *Model) backgroundRefresh() tea.Cmd {
 // wait; requested refreshes (ctrl+r, filter switch) ignore it.
 func (m Model) rateLimited() bool { return m.clock().Before(m.rateUntil) }
 
-func (m *Model) clearFetchErr() { m.err, m.fetchErr = nil, nil }
+// clearFetchErr is for a list fetch that landed: the API answered, so any
+// rate-limit backoff is over too.
+func (m *Model) clearFetchErr() {
+	m.err, m.fetchErr = nil, nil
+	m.rateUntil = time.Time{}
+}
 
 // rateLimitedUntil is the rate source's own view of the wait, when it keeps one.
 func (m Model) rateLimitedUntil() time.Time {
@@ -2316,7 +2321,7 @@ func (m *Model) cycleBoard(step int) tea.Cmd {
 	m.previewMax = false
 	m.previewOffset = 0
 	m.expanded = false
-	m.clearFetchErr()
+	m.err, m.fetchErr = nil, nil
 	m.detailSeq++ // cancel any in-flight detail debounce/fetch for the old board
 
 	return m.switchToFilter() // resets cursor + selection, hydrates, fetches
@@ -4240,18 +4245,25 @@ func (m Model) header() string {
 	// fixed segments leave, keeping its tail — the half that identifies it.
 	// Under minRepoCells the inactive board names collapse to glyphs first, then
 	// the spinner yields: transient chrome, where the repo is identity.
+	// While rows are stale, the marker's room comes off the repo's budget so a
+	// long name can't push it off the line; the retry time is reserved too
+	// unless that would squeeze the repo below minRepoCells.
+	staleMin := m.staleMin(true)
 	budget := func(spin string) int {
-		return m.width - lipgloss.Width(boards) - lipgloss.Width(sel) - lipgloss.Width(spin) - 2
+		return m.width - lipgloss.Width(boards) - lipgloss.Width(sel) - lipgloss.Width(spin) - 2 - staleMin
 	}
 	if budget("") < minRepoCells {
 		boards = "  " + boardSegments(m.mode, true, m.noRepo())
+	}
+	if budget("") < minRepoCells {
+		staleMin = m.staleMin(false)
 	}
 	if budget(spin) < minRepoCells {
 		spin = ""
 	}
 	repo := truncateLeft(m.repoLabel(), budget(spin))
 	h := headerStyle.Render("  "+repo) + boards + spin
-	h += m.statusBadge(m.width - lipgloss.Width(h))
+	h += m.statusBadge(m.width - lipgloss.Width(h) - staleMin)
 	h += sel
 	h += m.staleSegment(m.width - lipgloss.Width(h))
 	// Last, right-aligned, and out of whatever the badge and selection count left
@@ -4267,17 +4279,43 @@ func rateLimitText(until time.Time) string {
 	return "rate limited, retrying at " + until.Format("15:04")
 }
 
-// staleSegment warns that the rows shown predate a failed fetch, on the one
-// header line: it is clipped to avail, never wrapped.
-func (m Model) staleSegment(avail int) string {
+// staleMin is the room the stale marker needs: the bare marker, or with
+// retry set the compact retry form too. It is 0 when no fetch has failed.
+func (m Model) staleMin(retry bool) int {
 	if m.fetchErr == nil {
+		return 0
+	}
+	if retry && m.rateLimited() {
+		return lipgloss.Width("  " + m.staleRetryText())
+	}
+	return lipgloss.Width("  " + warnGlyph + " stale")
+}
+
+func (m Model) staleRetryText() string {
+	return warnGlyph + " stale · retry " + m.rateUntil.Format("15:04")
+}
+
+// staleSegment warns that the rows shown predate a failed fetch, on the one
+// header line: it is clipped to avail, never wrapped. Under a rate limit the
+// retry time outranks the long reason, so it is the last thing to be cut.
+func (m Model) staleSegment(avail int) string {
+	if m.fetchErr == nil || avail < 3 {
 		return ""
 	}
-	reason := strings.Join(strings.Fields(m.fetchErr.Error()), " ")
+	w := avail - 2
+	bare := warnGlyph + " stale"
+	full := bare + " · " + strings.Join(strings.Fields(m.fetchErr.Error()), " ")
 	if m.rateLimited() {
-		reason = rateLimitText(m.rateUntil)
+		full = bare + " · " + rateLimitText(m.rateUntil)
+		if retry := m.staleRetryText(); lipgloss.Width(full) > w && lipgloss.Width(retry) <= w {
+			full = retry
+		}
 	}
-	return "  " + failStyle.Render(truncate(warnGlyph+" stale · "+reason, avail-2))
+	// A cut at exactly the bare width would eat the marker's last letter for the ellipsis.
+	if w <= lipgloss.Width(bare) {
+		full = bare
+	}
+	return "  " + failStyle.Render(truncate(full, w))
 }
 
 // statusBadge renders the transient inline-action badge (spinner while running,
@@ -4296,6 +4334,9 @@ func (m Model) statusBadge(avail int) string {
 		spin := spinnerFrames[m.spinnerFrame%len(spinnerFrames)]
 		return "  " + runBadgeStyle.Render(spin+" "+s.run+"…")
 	case s.err != nil:
+		if avail < 6 {
+			return "" // not even the bare "✗" fits without overflowing the line
+		}
 		// 6 = the "  " prefix (2) + badgeBase's Padding(0, 1) (2) + "✗ " (2),
 		// all fixed cells around the truncated text within avail.
 		return "  " + failBadgeStyle.Render("✗ "+truncate(s.fail, max(0, avail-6)))

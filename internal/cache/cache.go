@@ -2,6 +2,7 @@ package cache
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -40,6 +41,7 @@ type Cache struct {
 	lockWait time.Duration       // overrides defaultLockTimeout when set
 	touched  map[string]struct{} // keys this session changed since its last flush
 	timer    *time.Timer         // debounce timer; fires flush after writes go quiet
+	flushMu  sync.Mutex          // serializes flushes so an older one can't install over a newer one
 }
 
 // Key composes a cache key. schemaVer makes a changed field set a clean miss.
@@ -159,6 +161,8 @@ func (c *Cache) Flush() {
 // map and overlays only the keys this session touched; a plain write of the
 // in-memory map would revert whatever the other sessions saved.
 func (c *Cache) flush() {
+	c.flushMu.Lock()
+	defer c.flushMu.Unlock()
 	c.mu.Lock()
 	if !c.dirty {
 		c.mu.Unlock()
@@ -183,7 +187,7 @@ func (c *Cache) flush() {
 	merged := all
 	if err == nil {
 		defer unlock()
-		merged = c.mergeOnDisk(mine)
+		merged = c.mergeOnDisk(mine, all)
 	}
 	b, err := json.Marshal(merged)
 	if err == nil {
@@ -212,12 +216,11 @@ func (c *Cache) flush() {
 // mergeOnDisk returns the on-disk map with mine overlaid. A disk entry newer
 // than ours wins unless ours is a Stale mark, which must outlive a fresher
 // snapshot from another session.
-func (c *Cache) mergeOnDisk(mine map[string]Entry) map[string]Entry {
-	disk := map[string]Entry{}
-	if b, err := os.ReadFile(c.filePath); err == nil {
-		if err := json.Unmarshal(b, &disk); err != nil || disk == nil {
-			disk = map[string]Entry{}
-		}
+func (c *Cache) mergeOnDisk(mine, all map[string]Entry) map[string]Entry {
+	disk, err := c.readDisk()
+	if err != nil {
+		slog.Debug("cache unreadable on disk, merging over this session's entries", "err", err)
+		disk = maps.Clone(all)
 	}
 	for k, e := range mine {
 		if d, ok := disk[k]; ok && d.SavedAt.After(e.SavedAt) && !e.Stale {
@@ -229,8 +232,28 @@ func (c *Cache) mergeOnDisk(mine map[string]Entry) map[string]Entry {
 	return disk
 }
 
-// lock takes an exclusive flock on filePath+".lock", retrying until
-// the lock timeout. The returned func releases it.
+// readDisk returns the on-disk map; a missing or null file is an empty map, not
+// an error.
+func (c *Cache) readDisk() (map[string]Entry, error) {
+	b, err := os.ReadFile(c.filePath)
+	if os.IsNotExist(err) {
+		return map[string]Entry{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var disk map[string]Entry
+	if err := json.Unmarshal(b, &disk); err != nil {
+		return nil, err
+	}
+	if disk == nil {
+		disk = map[string]Entry{}
+	}
+	return disk, nil
+}
+
+// lock takes an exclusive flock on filePath+".lock", retrying while another
+// session holds it until the lock timeout; any other flock error fails at once. The returned func releases it.
 func (c *Cache) lock() (func(), error) {
 	if err := os.MkdirAll(filepath.Dir(c.filePath), 0o750); err != nil {
 		return nil, err
@@ -249,7 +272,7 @@ func (c *Cache) lock() (func(), error) {
 		if err == nil {
 			return func() { _ = f.Close() }, nil // closing releases the flock
 		}
-		if time.Now().After(deadline) {
+		if !errors.Is(err, syscall.EWOULDBLOCK) || time.Now().After(deadline) {
 			_ = f.Close()
 			return nil, err
 		}

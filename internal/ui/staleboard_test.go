@@ -2,11 +2,13 @@ package ui
 
 import (
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/noamsto/prdash/internal/cache"
@@ -216,5 +218,55 @@ func TestRateLimitSuppressesBackgroundRefresh(t *testing.T) {
 	m.refreshing = false
 	if m.backgroundRefresh() == nil {
 		t.Error("backoff must be cleared once the retry fires")
+	}
+}
+
+func TestHeaderKeepsStaleMarkerWithinWidth(t *testing.T) {
+	repos := []string{"acme-corporation/platform-services-monorepo", "noamsto/nix-amd-ai"}
+	for _, repo := range repos {
+		for _, width := range []int{40, 60, 80, 120} {
+			for _, limited := range []bool{false, true} {
+				for _, badge := range []bool{false, true} {
+					m := staleModel(nil)
+					m.SetRepo(repo)
+					m.width = width
+					m.fetchErr = errors.New("search down")
+					until := time.Now().Add(15 * time.Minute).Truncate(time.Minute)
+					if limited {
+						m.rateUntil = until
+					}
+					if badge {
+						m.actionStatus = &actionStat{settled: true, err: errors.New("x"), fail: "merge failed: branch protection prevents this"}
+					}
+					h := m.header()
+					plain := ansi.Strip(h)
+					name := fmt.Sprintf("%s w=%d limited=%v badge=%v", repo, width, limited, badge)
+					if w := lipgloss.Width(h); w > width {
+						t.Errorf("%s: header width %d > %d: %q", name, w, width, plain)
+					}
+					if lipgloss.Height(h) != 1 {
+						t.Errorf("%s: header height %d, want 1", name, lipgloss.Height(h))
+					}
+					if !strings.Contains(plain, "stale") {
+						t.Errorf("%s: header lacks stale marker: %q", name, plain)
+					}
+					if limited && width >= 80 && !strings.Contains(plain, until.Format("15:04")) {
+						t.Errorf("%s: header lacks retry time %s: %q", name, until.Format("15:04"), plain)
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestFetchLandingClearsRateBackoff(t *testing.T) {
+	m, _ := rateLimitedBoard(t)
+	if !m.rateLimited() {
+		t.Fatal("setup: board should be rate limited")
+	}
+	got, _ := m.Update(prsFetchedMsg{prs: []gh.PR{mePR("o/r", 1)}})
+	m = got.(Model)
+	if cmd := m.backgroundRefresh(); cmd == nil {
+		t.Error("backgroundRefresh = nil after a fetch landed, want the backoff cleared")
 	}
 }

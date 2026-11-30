@@ -2,8 +2,10 @@ package cache
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -272,5 +274,55 @@ func TestInvalidateOfLoadedEntryPersists(t *testing.T) {
 
 	if _, ok := Open(path).Get("k"); ok {
 		t.Fatal("a Stale mark on a loaded entry was dropped by the merge flush")
+	}
+}
+
+func TestFlushKeepsLoadedEntriesWhenDiskIsUnreadable(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "results-cache.json")
+	seed := Open(path)
+	seed.Set("a", json.RawMessage(`[1]`))
+	seed.Set("b", json.RawMessage(`[2]`))
+	seed.Flush()
+
+	c := Open(path)
+	if err := os.WriteFile(path, []byte("not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c.Set("c", json.RawMessage(`[3]`))
+	c.Flush()
+
+	got := Open(path)
+	for _, k := range []string{"a", "b", "c"} {
+		if _, ok := got.Get(k); !ok {
+			t.Errorf("key %q missing after flushing over an unreadable file", k)
+		}
+	}
+}
+
+func TestConcurrentSetAndFlushKeepEveryKey(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "results-cache.json")
+	c := Open(path)
+	const workers, perWorker = 6, 20
+	var wg sync.WaitGroup
+	for w := range workers {
+		wg.Go(func() {
+			for i := range perWorker {
+				c.Set(fmt.Sprintf("k-%d-%d", w, i), json.RawMessage(`[1]`))
+				if i%3 == 0 {
+					c.Flush()
+				}
+			}
+		})
+	}
+	wg.Wait()
+	c.Flush()
+
+	got := Open(path)
+	for w := range workers {
+		for i := range perWorker {
+			if _, ok := got.Get(fmt.Sprintf("k-%d-%d", w, i)); !ok {
+				t.Errorf("key k-%d-%d missing from the final file", w, i)
+			}
+		}
 	}
 }

@@ -441,3 +441,39 @@ func TestRateLimitRetry(t *testing.T) {
 		})
 	}
 }
+
+func TestRecordLimitClampsFarFutureWaits(t *testing.T) {
+	cases := map[string]map[string]string{
+		"huge Retry-After seconds": {"Retry-After": "9000000000"},
+		"far HTTP date":            {"Retry-After": time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC).Format(http.TimeFormat)},
+		"far exhausted reset":      {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "99999999999"},
+	}
+	for name, hdr := range cases {
+		t.Run(name, func(t *testing.T) {
+			st := newRateStore()
+			h := http.Header{}
+			for k, v := range hdr {
+				h.Set(k, v)
+			}
+			now := time.Now()
+			st.recordLimit(h, now)
+			got := GraphSource{rate: st}.RateLimitedUntil()
+			if limit := now.Add(time.Hour + 5*time.Second); got.After(limit) {
+				t.Errorf("RateLimitedUntil() = %v, want at most %v", got, limit)
+			}
+			if got.IsZero() {
+				t.Error("RateLimitedUntil() is zero, want a clamped wait")
+			}
+		})
+	}
+}
+
+func TestRecordLimitIgnoresNonPositiveRetryAfter(t *testing.T) {
+	for _, v := range []string{"0", "-30"} {
+		st := newRateStore()
+		st.recordLimit(http.Header{"Retry-After": {v}}, time.Now())
+		if got := (GraphSource{rate: st}).RateLimitedUntil(); !got.IsZero() {
+			t.Errorf("Retry-After %q: RateLimitedUntil() = %v, want zero", v, got)
+		}
+	}
+}

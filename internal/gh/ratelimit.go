@@ -72,6 +72,10 @@ func (s *rateStore) record(h http.Header, path string) {
 	})
 }
 
+// maxRateWait caps any wait a response imposes, so a bogus header can't park
+// background fetches for years.
+const maxRateWait = time.Hour
+
 // recordLimit files the wait a response imposed: Retry-After (seconds or an
 // HTTP date) or an exhausted bucket's reset. It never lowers a wait already
 // recorded, so a later, shorter hint can't shorten a longer one.
@@ -79,11 +83,20 @@ func (s *rateStore) recordLimit(h http.Header, now time.Time) {
 	if s == nil {
 		return
 	}
+	ceiling := now.Add(maxRateWait)
+	limit := func(until time.Time) {
+		if until.After(ceiling) {
+			until = ceiling
+		}
+		s.limit(until)
+	}
 	if v := h.Get("Retry-After"); v != "" {
 		if secs, err := strconv.Atoi(v); err == nil {
-			s.limit(now.Add(time.Duration(secs) * time.Second))
+			if secs > 0 {
+				limit(now.Add(time.Duration(min(secs, int(maxRateWait/time.Second))) * time.Second))
+			}
 		} else if t, err := http.ParseTime(v); err == nil {
-			s.limit(t)
+			limit(t)
 		}
 		return
 	}
@@ -91,7 +104,7 @@ func (s *rateStore) recordLimit(h http.Header, now time.Time) {
 		return
 	}
 	if reset, err := strconv.ParseInt(h.Get("X-RateLimit-Reset"), 10, 64); err == nil {
-		s.limit(time.Unix(reset, 0))
+		limit(time.Unix(reset, 0))
 	}
 }
 
