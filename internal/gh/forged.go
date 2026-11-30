@@ -1,10 +1,13 @@
 package gh
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -39,6 +42,9 @@ type forgedIndex struct {
 	byID   map[string]PRRef     // node ID → ref, from every list served
 	known  map[PRRef]bool       // refs seen as PRs in any served list
 	stacks map[string]stackMemo // node ID → stack facts
+	// lastServed holds, per search (see searchKey), the rows its last
+	// forged-served read passed to withStacks, for fresh reads to prefetch.
+	lastServed map[string]map[PRRef]time.Time
 }
 
 type stackMemo struct {
@@ -57,15 +63,16 @@ var (
 
 func NewForgedSource(graph GraphSource, fc *client.Client) ForgedSource {
 	return ForgedSource{graph: graph, fc: fc, idx: &forgedIndex{
-		now:    time.Now,
-		byID:   map[string]PRRef{},
-		known:  map[PRRef]bool{},
-		stacks: map[string]stackMemo{},
+		now:        time.Now,
+		byID:       map[string]PRRef{},
+		known:      map[PRRef]bool{},
+		stacks:     map[string]stackMemo{},
+		lastServed: map[string]map[PRRef]time.Time{},
 	}}
 }
 
 // fresh returns a view that forces synchronous upstream reads and stack
-// lookups, sharing s's index.
+// lookups, the lookup overlapping the search, sharing s's index.
 func (s ForgedSource) fresh() ForgedSource {
 	s.maxAge = new(time.Duration(0))
 	return s
@@ -102,14 +109,18 @@ func (s ForgedSource) FetchPRs(filter string, limit int) ([]PR, []byte, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), forgedReadTimeout)
 	defer cancel()
-	changes, err := s.fc.Search(ctx, "github", repoPRQuery(s.graph.repo, filter), limit, s.opts())
+	q := repoPRQuery(s.graph.repo, filter)
+	key := searchKey(limit, q)
+	wait := s.prefetchStacks(key)
+	changes, err := s.fc.Search(ctx, "github", q, limit, s.opts())
 	if err != nil {
 		return fallback()
 	}
-	prs, err := s.withStacks(mapForgedPRs(changes))
+	prs, err := s.withStacks(mapForgedPRs(changes), wait())
 	if err != nil {
 		return fallback()
 	}
+	s.recordServed(key, prs)
 	return s.serve(prs)
 }
 
@@ -124,6 +135,8 @@ func (s ForgedSource) FetchCrossRepoPRs(filter string, limit int) ([]PR, []byte,
 	authoredQ, ownedQ := crossRepoQueries(s.graph.repo, filter)
 	ctx, cancel := context.WithTimeout(context.Background(), forgedReadTimeout)
 	defer cancel()
+	key := searchKey(limit, authoredQ, ownedQ)
+	wait := s.prefetchStacks(key)
 	var (
 		authored, owned       []forge.Change
 		authoredErr, ownedErr error
@@ -135,10 +148,11 @@ func (s ForgedSource) FetchCrossRepoPRs(filter string, limit int) ([]PR, []byte,
 	if authoredErr != nil || ownedErr != nil {
 		return fallback()
 	}
-	prs, err := s.withStacks(append(mapForgedPRs(authored), mapForgedPRs(owned)...))
+	prs, err := s.withStacks(append(mapForgedPRs(authored), mapForgedPRs(owned)...), wait())
 	if err != nil {
 		return fallback()
 	}
+	s.recordServed(key, prs)
 	return s.serve(mergeCrossRepo(limit, prs))
 }
 
@@ -187,19 +201,81 @@ func (s ForgedSource) seedStacks(prs []PR) {
 	}
 }
 
+func searchKey(limit int, queries ...string) string {
+	return fmt.Sprintf("%d\x00%s", limit, strings.Join(queries, "\x00"))
+}
+
+// stackPrefetch is a fresh read's speculative stack lookup, started before the
+// search: facts for the refs the same search served last time, and the
+// UpdatedAt each had then.
+type stackPrefetch struct {
+	facts map[PRRef]stackFacts
+	at    map[PRRef]time.Time
+}
+
+// prefetchStacks starts, on a fresh view, one lookup for the rows key's
+// search served last time, so it overlaps the search; the returned func waits
+// for it. The lookup goroutine ends on its own when nobody waits. Rows it
+// leaves unanswered fall to withStacks' post-search lookup.
+func (s ForgedSource) prefetchStacks(key string) func() stackPrefetch {
+	if !s.isFresh() {
+		return func() stackPrefetch { return stackPrefetch{} }
+	}
+	s.idx.mu.Lock()
+	at := maps.Clone(s.idx.lastServed[key])
+	s.idx.mu.Unlock()
+	if len(at) == 0 {
+		return func() stackPrefetch { return stackPrefetch{} }
+	}
+	refs := slices.SortedFunc(maps.Keys(at), func(a, b PRRef) int {
+		return cmp.Or(strings.Compare(a.Repo, b.Repo), a.Number-b.Number)
+	})
+	var facts map[PRRef]stackFacts
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		facts, _ = s.graph.fetchStacks(refs)
+	}()
+	return func() stackPrefetch {
+		<-done
+		return stackPrefetch{facts: facts, at: at}
+	}
+}
+
+func (s ForgedSource) recordServed(key string, prs []PR) {
+	served := make(map[PRRef]time.Time, len(prs))
+	for _, p := range prs {
+		served[p.Ref()] = p.UpdatedAt
+	}
+	s.idx.mu.Lock()
+	defer s.idx.mu.Unlock()
+	s.idx.lastServed[key] = served
+}
+
 // withStacks fills every row's stack from the memo, first looking up the rows
 // whose memo entry is missing, outdated by UpdatedAt or the TTL, or bypassed by
-// a fresh read. When the lookup fails, rows are still served from whatever the
-// memo holds, unless a row has no entry at all.
-func (s ForgedSource) withStacks(prs []PR) ([]PR, error) {
+// a fresh read; a fresh read takes a prefetched fact instead of the lookup only
+// for a row whose UpdatedAt has not moved since the prefetch's refs were served.
+// When the lookup fails, rows are still served from whatever the memo holds,
+// unless a row has no entry at all.
+func (s ForgedSource) withStacks(prs []PR, pf stackPrefetch) ([]PR, error) {
 	s.idx.mu.Lock()
 	now := s.idx.now()
 	var need []PRRef
 	seen := map[PRRef]bool{}
+	facts := map[PRRef]stackFacts{}
 	for _, p := range prs {
+		if seen[p.Ref()] {
+			continue
+		}
+		if f, ok := pf.facts[p.Ref()]; ok && pf.at[p.Ref()].Equal(p.UpdatedAt) {
+			seen[p.Ref()] = true
+			facts[p.Ref()] = f
+			continue
+		}
 		m, ok := s.idx.stacks[p.ID]
 		stale := !ok || !m.updatedAt.Equal(p.UpdatedAt) || now.Sub(m.fetchedAt) > forgedStackTTL
-		if (stale || s.isFresh()) && !seen[p.Ref()] {
+		if stale || s.isFresh() {
 			seen[p.Ref()] = true
 			need = append(need, p.Ref())
 		}
@@ -207,9 +283,10 @@ func (s ForgedSource) withStacks(prs []PR) ([]PR, error) {
 	s.idx.mu.Unlock()
 
 	var lookupErr error
-	var facts map[PRRef]stackFacts
 	if len(need) > 0 {
-		facts, lookupErr = s.graph.fetchStacks(need)
+		var got map[PRRef]stackFacts
+		got, lookupErr = s.graph.fetchStacks(need)
+		maps.Copy(facts, got)
 	}
 
 	s.idx.mu.Lock()
