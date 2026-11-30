@@ -753,6 +753,7 @@ func TestRunsFailureClearsRefreshing(t *testing.T) {
 }
 
 func TestRunElapsedAdvancesOnThemeBeat(t *testing.T) {
+	writeState(t, "")
 	m := runsBoard(t, &fakeRunsSource{}, testRun(1, "a", "in_progress", "", time.Minute))
 	base := time.Now()
 	m.now = func() time.Time { return base }
