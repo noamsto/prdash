@@ -8,7 +8,7 @@ require (
 	charm.land/glamour/v2 v2.0.1
 	charm.land/lipgloss/v2 v2.0.4
 	github.com/charmbracelet/x/ansi v0.11.7
-	github.com/noamsto/forged v0.0.0-20261129135257-03c2e01ce56b
+	github.com/noamsto/forged v0.0.0-20261130105543-688f8f5d5155
 	github.com/noamsto/themestate v0.1.0
 	github.com/sahilm/fuzzy v0.1.3
 	github.com/shurcooL/githubv4 v0.0.0-20260209031235-2402fdf4a9ed
