@@ -310,7 +310,11 @@ func (m *Model) handlePRRefreshed(msg prRefreshedMsg) tea.Cmd {
 		return tea.Batch(m.watchReadFailed(msg.ref, readPR, "PR refresh: ", msg.err), next)
 	}
 	delete(m.watchFails, msg.ref)
-	pr := m.overlaySessionMerged(m.applyCIRerun(m.stampRepo([]gh.PR{msg.pr})))[0]
+	prs := m.overlaySessionMerged(m.applyCIRerun(m.stampRepo([]gh.PR{msg.pr})))
+	if len(prs) != 1 {
+		return next
+	}
+	pr := prs[0]
 	delete(m.fresh, msg.ref)            // the head or review state moved under the cached detail
 	if d, ok := m.detail[msg.ref]; ok { // mergeState prefers a resolved cached detail over the row
 		d.Mergeable, d.MergeStateStatus = pr.Mergeable, pr.MergeStateStatus
