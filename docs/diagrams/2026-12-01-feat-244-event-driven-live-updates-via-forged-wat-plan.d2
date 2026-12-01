@@ -1,0 +1,13 @@
+direction: right
+forged: "forged daemon\n/v1/watch per-PR streams"
+watcher: "gh.ForgedWatcher (new)\nresume --since, health, uncovered" {style.bold: true}
+ui: "Model.watchEventMsg (new)\ncoalesce per PR, one reader"
+read: "fresh read max-age 0\nFetchChecks / RefreshPR (new)"
+backstop: "10m backstop tick\n30s/2m poll when down"
+casc: "cascade wait\nevent or 1.5s safety tick"
+forged -> watcher: events
+watcher -> ui: "events, up/down, resync"
+ui -> read: "affected PR only"
+read -> ui: "replace row in place"
+ui -> casc: "link PR events"
+backstop -> ui
