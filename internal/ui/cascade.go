@@ -216,6 +216,9 @@ func buildCascadePlan(shown, seeds []gh.PR, state func(gh.PR) (mergeable, mss st
 const (
 	cascadeProbeEvery = 1500 * time.Millisecond
 	cascadeWaitProbes = 30
+	// While change events flow they fire the probes, so the tick is only a
+	// safety net and the probe budget lasts longer in wall-clock terms.
+	cascadeLiveSafetyEvery = 5 * time.Second
 )
 
 // cascadeStep is what the run decided to do next. The set is closed so the tea
@@ -242,6 +245,12 @@ type cascadeRun struct {
 	plan        *cascadePlan
 	chain, link int // cursor into plan.chains
 	probes      int // probes spent on the current wait
+
+	// probeSeq ties each safety tick and probe read to the beat that issued it:
+	// an event-fired probe bumps it, which retires the tick still pending.
+	probeSeq      int
+	probeInflight bool // a probe read is out; further beats only set probeAgain
+	probeAgain    bool
 
 	// lastProbeErr is the most recent probe's error for the current wait, so
 	// exhaustion can tell "GitHub genuinely never resolved the state" (nil)

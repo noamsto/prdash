@@ -163,14 +163,17 @@ type actionDoneMsg struct {
 // cascadeUpdatedMsg carries one link's UpdateBranch result back to the run.
 type cascadeUpdatedMsg struct{ err error }
 
-// cascadeProbeMsg fires one cascade wait-probe beat.
-type cascadeProbeMsg struct{}
+// cascadeProbeMsg fires one cascade wait-probe beat. seq ties the tick to the
+// wait that armed it; zero is unsequenced and always accepted.
+type cascadeProbeMsg struct{ seq int }
 
 // cascadeProbedMsg carries one probe's mergeable/mss read for the link the run
 // is waiting on. ok reports whether ref was present in the returned map, so
 // a probe that came back without an answer for it can be told apart from one
 // that came back with a real, if unresolved, state.
 type cascadeProbedMsg struct {
+	seq    int  // the probeSeq the read was issued under; zero is unsequenced
+	forged bool // read through gh.PRRefresher: detail carries only the merge state
 	ref    gh.PRRef
 	detail gh.PRDetail
 	raw    []byte
@@ -217,7 +220,9 @@ type delayedRefreshMsg struct{}
 
 // checksPollMsg fires the live-checks poll beat; the loop runs only while some
 // shown PR has a running check.
-type checksPollMsg struct{}
+// gen retires the ticks of a poll loop that watch health restarted; zero is
+// the first loop.
+type checksPollMsg struct{ gen int }
 
 // checksFetchedMsg carries one poll beat's rollups, keyed by PR. It
 // replaces the rollup on rows the board already holds — no row is added,
@@ -279,3 +284,33 @@ type switchPreflightMsg struct {
 	exitsTUI bool                  // whether a clean result should tea.Quit, mirroring the sync path's a.ExitsTUI check
 	remote   []action.HandoffEntry // path-free entries to write once the preflight passes
 }
+
+// watchEventMsg carries one event off the watch source's channel.
+type watchEventMsg struct{ ev gh.WatchEvent }
+
+// watchChecksMsg is the fresh checks read an event on ref triggered.
+type watchChecksMsg struct {
+	ref    gh.PRRef
+	checks map[gh.PRRef][]gh.Check
+	err    error
+}
+
+// prRefreshedMsg is the max-age-0 read of one PR an event on ref triggered.
+type prRefreshedMsg struct {
+	ref gh.PRRef
+	pr  gh.PR
+	err error
+}
+
+// watchRetryMsg re-runs a read of ref that failed.
+type watchRetryMsg struct {
+	ref  gh.PRRef
+	kind watchRead
+}
+
+// watchStateDoneMsg ends a state.changed coalescing window.
+type watchStateDoneMsg struct{}
+
+// ciRerunSweepMsg fires once a rerun's optimistic window has expired while
+// events are live, so the board is re-read and the stamp clears.
+type ciRerunSweepMsg struct{}

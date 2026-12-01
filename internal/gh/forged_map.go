@@ -116,3 +116,43 @@ func mapForgedState(c forge.Change) ItemState {
 	sanitize(&st)
 	return st
 }
+
+func conversationTruncated(c forge.Change) bool {
+	cv := c.Conversation
+	return cv == nil || c.ReviewsTruncated || cv.CommentsTruncated || cv.ReviewsTruncated
+}
+
+// overlayForgedDetail replaces d's comments and reviews with the daemon's and
+// keeps everything else, including GraphQL's live merge scalars (the daemon's
+// are cached) and the review threads (forged's thread comments carry no diff
+// hunk, which the thread view renders).
+func overlayForgedDetail(d PRDetail, c forge.Change) PRDetail {
+	cv := c.Conversation
+	d.Comments = nil
+	for _, fc := range cv.Comments {
+		var cm Comment
+		cm.Author.Login = forgedLogin(fc.Author)
+		cm.Body = fc.Body
+		cm.CreatedAt = fc.CreatedAt
+		d.Comments = append(d.Comments, cm)
+	}
+	d.Reviews = make([]Review, 0, len(cv.Reviews))
+	for _, fr := range cv.Reviews {
+		var rv Review
+		rv.Author.Login = forgedLogin(fr.Author)
+		rv.Body = fr.Body
+		rv.State = strings.ToUpper(fr.State)
+		rv.SubmittedAt = fr.SubmittedAt
+		d.Reviews = append(d.Reviews, rv)
+	}
+	sanitize(&d)
+	return d
+}
+
+// forgedLogin adds the "app/" prefix actorLogin gives GraphQL Bot actors.
+func forgedLogin(a forge.Actor) string {
+	if a.IsBot && a.Login != "" {
+		return "app/" + a.Login
+	}
+	return a.Login
+}

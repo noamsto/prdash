@@ -57,6 +57,8 @@ var (
 	_ CrossRepoPRSource = ForgedSource{}
 	_ ChecksSource      = ForgedSource{}
 	_ StateSource       = ForgedSource{}
+	_ DetailSource      = ForgedSource{}
+	_ PRRefresher       = ForgedSource{}
 )
 
 func NewForgedSource(graph GraphSource, fc *client.Client) ForgedSource {
@@ -84,6 +86,14 @@ func FreshPRSource(s PRSource) PRSource {
 
 // FreshCrossRepoPRSource is FreshPRSource for the cross-repo search.
 func FreshCrossRepoPRSource(s CrossRepoPRSource) CrossRepoPRSource {
+	if fs, ok := s.(ForgedSource); ok {
+		return fs.fresh()
+	}
+	return s
+}
+
+// FreshChecksSource is FreshPRSource for the checks poll.
+func FreshChecksSource(s ChecksSource) ChecksSource {
 	if fs, ok := s.(ForgedSource); ok {
 		return fs.fresh()
 	}
@@ -233,6 +243,51 @@ func (s ForgedSource) FetchChecks(refs []PRRef) (map[PRRef][]Check, error) {
 	got, err := s.graph.FetchChecks(missed)
 	maps.Copy(out, got)
 	return out, err
+}
+
+// RefreshPR re-reads one PR from the daemon at max age 0, checks included. A
+// daemon error is returned as-is: the caller keeps the row it has.
+func (s ForgedSource) RefreshPR(ref PRRef) (PR, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), forgedReadTimeout)
+	defer cancel()
+	c, err := s.change(ctx, ref, client.ReadOptions{MaxAge: new(time.Duration(0)), Checks: true})
+	if err != nil {
+		return PR{}, err
+	}
+	return mapForgedPR(c), nil
+}
+
+// FetchDetails takes comments and reviews from the daemon and everything else
+// from GraphSource, one aliased call as before: the merge scalars stay live
+// because callers decide merges on them, and threads lack diff hunks. A ref the
+// daemon fails or truncates keeps GraphSource's detail whole.
+func (s ForgedSource) FetchDetails(refs []PRRef) (map[PRRef]PRDetail, map[PRRef][]byte, error) {
+	details, raws, err := s.graph.FetchDetails(refs)
+	have := make([]PRRef, 0, len(details))
+	for ref := range details {
+		have = append(have, ref)
+	}
+	var mu sync.Mutex
+	o := client.ReadOptions{MaxAge: s.maxAge, Conversation: true}
+	forEachRef(have, func(ctx context.Context, ref PRRef) error {
+		c, err := s.change(ctx, ref, o)
+		if err != nil {
+			return err
+		}
+		if conversationTruncated(c) {
+			return errNoCache
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		merged := overlayForgedDetail(details[ref], c)
+		b, err := json.Marshal(merged)
+		if err != nil {
+			return err
+		}
+		details[ref], raws[ref] = merged, b
+		return nil
+	})
+	return details, raws, err
 }
 
 // FetchStates reads refs already served as PRs from the daemon at max age 0:

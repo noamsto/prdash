@@ -1,0 +1,12 @@
+direction: right
+tick30: "checksPollTick\n30s hot / 2m cold\n(prlist.go)"
+rerun: "delayedRefreshCmd\nfixed 12s after CI rerun"
+casc: "cascadeProbeEvery\n1.5s x 30\n(cascade.go)"
+gql: "FetchDetails\ndirect GraphQL"
+forged: "forged daemon\n(shared cache)"
+ui: "Model.Update"
+tick30 -> ui: "timer beat, whole board"
+rerun -> ui: "timer refetch"
+casc -> gql: "probe every beat"
+gql -> ui: "mergeable / mss"
+forged -> ui: "lists, checks (pull only)"

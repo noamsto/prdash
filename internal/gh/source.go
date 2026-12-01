@@ -184,3 +184,16 @@ type RunsSource interface {
 type RateSource interface {
 	RateLimit() (RateSnapshot, bool)
 }
+
+// WatchSource pushes change events for the PRs it was told to watch, plus
+// aggregate health (WatchUp/WatchDown). SetRefs replaces the watched set.
+type WatchSource interface {
+	SetRefs(refs []PRRef)
+	Events() <-chan WatchEvent
+}
+
+// PRRefresher re-reads one PR bypassing every cache, for the row a change
+// event named.
+type PRRefresher interface {
+	RefreshPR(ref PRRef) (PR, error)
+}

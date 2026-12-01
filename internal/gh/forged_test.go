@@ -52,21 +52,49 @@ func (l *daemonLog) calls(path string) []daemonReq {
 }
 
 // fakeHandlers overrides the daemon's endpoints; a nil handler keeps the
-// default (empty search, 404 change, 204 invalidate).
+// default (empty search, 404 change, 204 invalidate, 404 watch).
 type fakeHandlers struct {
-	search, change, invalidate http.HandlerFunc
+	search, change, invalidate, watch http.HandlerFunc
 }
 
 // fakeDaemon serves h on a unix socket under a fresh short temp dir (socket
 // paths are capped near 108 bytes) and returns a client dialing only it.
 func fakeDaemon(t *testing.T, h fakeHandlers) (*client.Client, *daemonLog) {
 	t.Helper()
-	d, err := os.MkdirTemp("", "fgd")
+	fc, dl, _ := restartableDaemon(t, h)
+	return fc, dl
+}
+
+// daemonCtl stops and restarts the fake daemon on its original socket path.
+type daemonCtl struct {
+	t    *testing.T
+	sock string
+	mux  *http.ServeMux
+	srv  *httptest.Server
+}
+
+func (c *daemonCtl) start() {
+	c.t.Helper()
+	ln, err := net.Listen("unix", c.sock)
 	if err != nil {
-		t.Fatal(err)
+		c.t.Fatal(err)
 	}
-	sock := filepath.Join(d, "s")
-	ln, err := net.Listen("unix", sock)
+	srv := httptest.NewUnstartedServer(c.mux)
+	_ = srv.Listener.Close()
+	srv.Listener = ln
+	srv.Start()
+	c.srv = srv
+}
+
+// stop ends open streams and closes the listener, as a killed daemon would.
+func (c *daemonCtl) stop() {
+	c.srv.CloseClientConnections()
+	c.srv.Close()
+}
+
+func restartableDaemon(t *testing.T, h fakeHandlers) (*client.Client, *daemonLog, *daemonCtl) {
+	t.Helper()
+	d, err := os.MkdirTemp("", "fgd")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,22 +113,22 @@ func fakeDaemon(t *testing.T, h fakeHandlers) (*client.Client, *daemonLog) {
 			h(w, r)
 		})
 	}
-	route("GET /v1/search", h.search, func(w http.ResponseWriter, _ *http.Request) { serveChanges(w) })
-	route("GET /v1/change", h.change, func(w http.ResponseWriter, _ *http.Request) {
+	notFound := func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, `{"error":"not found"}`, http.StatusNotFound)
-	})
+	}
+	route("GET /v1/search", h.search, func(w http.ResponseWriter, _ *http.Request) { serveChanges(w) })
+	route("GET /v1/change", h.change, notFound)
+	route("GET /v1/watch", h.watch, notFound)
 	route("POST /v1/invalidate", h.invalidate, func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	})
-	srv := httptest.NewUnstartedServer(mux)
-	_ = srv.Listener.Close()
-	srv.Listener = ln
-	srv.Start()
+	ctl := &daemonCtl{t: t, sock: filepath.Join(d, "s"), mux: mux}
+	ctl.start()
 	t.Cleanup(func() {
-		srv.Close()
+		ctl.srv.Close()
 		_ = os.RemoveAll(d)
 	})
-	return client.New(sock), log
+	return client.New(ctl.sock), log, ctl
 }
 
 func serveChanges(w http.ResponseWriter, changes ...forge.Change) {
@@ -1128,5 +1156,189 @@ func TestForgedCachedViewsOnlyForForgedSources(t *testing.T) {
 	}
 	if _, ok := CachedCrossRepoPRSource(src); !ok {
 		t.Error("CachedCrossRepoPRSource(ForgedSource): ok = false")
+	}
+}
+
+// --- event-driven reads -------------------------------------------------------
+
+func TestForgedRefreshPRReadsFresh(t *testing.T) {
+	c7 := pr7.change()
+	c7.Mergeable = forge.MergeableConflict
+	c7.MergeState = "dirty"
+	c7.Checks = forge.Checks{Rollup: forge.RollupPending, Runs: []forge.CheckRun{{Kind: "check", Name: "build", Status: "in_progress"}}}
+	g, _ := fakeGitHub(t, ghServes())
+	fc, dl := fakeDaemon(t, fakeHandlers{change: changeServes(map[int]forge.Change{7: c7})})
+
+	pr, err := NewForgedSource(g, fc).RefreshPR(pr7.ref())
+	if err != nil {
+		t.Fatalf("RefreshPR: %v", err)
+	}
+	if pr.Mergeable != "CONFLICTING" || pr.MergeStateStatus != "DIRTY" || len(pr.StatusCheckRollup) != 1 {
+		t.Errorf("pr = mergeable %q, mss %q, checks %d; want CONFLICTING, DIRTY, 1", pr.Mergeable, pr.MergeStateStatus, len(pr.StatusCheckRollup))
+	}
+	calls := dl.calls("/v1/change")
+	if len(calls) != 1 {
+		t.Fatalf("change calls = %d, want 1", len(calls))
+	}
+	q := calls[0].Query
+	if q.Get("max_age") != "0s" || q.Get("number") != "7" || q.Get("include") != "checks" {
+		t.Errorf("change query = %v, want max_age=0s number=7 include=checks", q)
+	}
+}
+
+func TestForgedRefreshPRErrorIsReturned(t *testing.T) {
+	g, ghl := fakeGitHub(t, ghServes())
+	if _, err := NewForgedSource(g, deadClient(t)).RefreshPR(pr7.ref()); err == nil {
+		t.Error("RefreshPR on a dead daemon = nil error, want the daemon error")
+	}
+	if n := ghl.count("list") + ghl.count("checks") + ghl.count("states"); n != 0 {
+		t.Errorf("GitHub requests = %d, want 0 (no fallback)", n)
+	}
+}
+
+func TestFreshChecksSource(t *testing.T) {
+	c7 := pr7.change()
+	c7.Checks.Runs = []forge.CheckRun{{Kind: "check", Name: "build", Status: "completed", Conclusion: "success"}}
+	g, _ := fakeGitHub(t, ghServes())
+	fc, dl := fakeDaemon(t, fakeHandlers{change: changeServes(map[int]forge.Change{7: c7})})
+
+	if _, err := FreshChecksSource(NewForgedSource(g, fc)).FetchChecks([]PRRef{pr7.ref()}); err != nil {
+		t.Fatal(err)
+	}
+	if got := dl.calls("/v1/change")[0].Query.Get("max_age"); got != "0s" {
+		t.Errorf("max_age = %q, want 0s", got)
+	}
+
+	plain := fixedChecks{}
+	if got := FreshChecksSource(plain); got != ChecksSource(plain) {
+		t.Errorf("non-forged source = %v, want passed through", got)
+	}
+}
+
+type fixedChecks struct{}
+
+func (fixedChecks) FetchChecks([]PRRef) (map[PRRef][]Check, error) { return nil, nil }
+
+var (
+	_ PRRefresher  = ForgedSource{}
+	_ DetailSource = ForgedSource{}
+)
+
+// --- hybrid details ---------------------------------------------------------
+
+func detailNode(files string) func(PRRef) string {
+	return func(PRRef) string {
+		return `{"comments":{"nodes":[{"author":{"login":"gql","__typename":"User"},"body":"from graphql","createdAt":"2026-01-01T00:00:00Z"}]},` +
+			`"reviews":{"nodes":[]},"latestReviews":{"nodes":[{"author":{"login":"alice","__typename":"User"},"body":"","state":"APPROVED","submittedAt":"2026-01-02T00:00:00Z"}]},` +
+			`"mergeStateStatus":"GQL","mergeable":"UNKNOWN","isDraft":false,` +
+			`"reviewRequests":{"nodes":[{"requestedReviewer":{"__typename":"User","login":"bob"}}]},` +
+			`"files":{"nodes":[` + files + `]},"reviewThreads":{"nodes":[]}}`
+	}
+}
+
+func conversationChange(c forge.Change) forge.Change {
+	alice := forge.Actor{Login: "alice"}
+	bot := forge.Actor{Login: "dependabot", IsBot: true}
+	c.Draft = true
+	c.Mergeable = forge.MergeableConflict
+	c.MergeState = "dirty"
+	c.Conversation = &forge.Conversation{
+		Comments: []forge.Comment{{Author: bot, Body: "bump\x1b[31m", CreatedAt: fxT0}},
+		Reviews:  []forge.Review{{Author: alice, State: "approved", Body: "lgtm", SubmittedAt: fxT0}},
+		ReviewThreads: []forge.ReviewThread{{
+			Resolved: true, Path: "a.go", Line: 12,
+			Comments: []forge.Comment{{Author: alice, Body: "nit", CreatedAt: fxT0}},
+		}},
+	}
+	return c
+}
+
+func TestForgedFetchDetailsOverlaysForgedFields(t *testing.T) {
+	g, ghl := fakeGitHub(t, func(r ghReq) (int, string) {
+		return http.StatusOK, aliasedBody(r, detailNode(`{"path":"a.go","additions":3,"deletions":1}`))
+	})
+	fc, dl := fakeDaemon(t, fakeHandlers{change: changeServes(map[int]forge.Change{7: conversationChange(pr7.change())})})
+
+	details, raws, err := NewForgedSource(g, fc).FetchDetails([]PRRef{pr7.ref()})
+	if err != nil {
+		t.Fatalf("FetchDetails: %v", err)
+	}
+	d := details[pr7.ref()]
+	if d.MergeStateStatus != "GQL" || d.Mergeable != "UNKNOWN" || d.IsDraft {
+		t.Errorf("scalars = %q %q draft=%v, want GraphQL's live GQL UNKNOWN false", d.MergeStateStatus, d.Mergeable, d.IsDraft)
+	}
+	if len(d.Comments) != 1 || d.Comments[0].Author.Login != "app/dependabot" || d.Comments[0].Body != "bump" {
+		t.Errorf("comments = %+v, want one sanitized comment by app/dependabot", d.Comments)
+	}
+	if len(d.Reviews) != 1 || d.Reviews[0].State != "APPROVED" || d.Reviews[0].Author.Login != "alice" {
+		t.Errorf("reviews = %+v, want alice APPROVED", d.Reviews)
+	}
+	if len(d.Files) != 1 || d.Files[0].Path != "a.go" || len(d.ReviewRequests) != 1 || len(d.LatestReviews) != 1 {
+		t.Errorf("graphql-only fields lost: files=%v requests=%v latest=%v", d.Files, d.ReviewRequests, d.LatestReviews)
+	}
+
+	q := dl.calls("/v1/change")[0].Query
+	if !strings.Contains(q.Get("include"), "conversation") || q.Has("max_age") {
+		t.Errorf("change query = %v, want include conversation and the daemon default max age", q)
+	}
+	if n := ghl.count("states"); n != 1 {
+		t.Errorf("detail GraphQL calls = %d, want 1", n)
+	}
+
+	var back PRDetail
+	if err := json.Unmarshal(raws[pr7.ref()], &back); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(back, d) {
+		t.Errorf("raw round-trip = %+v, want %+v", back, d)
+	}
+}
+
+func TestForgedFetchDetailsTruncatedFallsBackToGraphQL(t *testing.T) {
+	trunc := conversationChange(pr7.change())
+	trunc.Conversation.CommentsTruncated = true
+	g, _ := fakeGitHub(t, func(r ghReq) (int, string) {
+		return http.StatusOK, aliasedBody(r, detailNode(""))
+	})
+	fc, _ := fakeDaemon(t, fakeHandlers{change: changeServes(map[int]forge.Change{7: trunc})})
+
+	details, _, err := NewForgedSource(g, fc).FetchDetails([]PRRef{pr7.ref()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := details[pr7.ref()]
+	if d.MergeStateStatus != "GQL" || len(d.Comments) != 1 || d.Comments[0].Body != "from graphql" {
+		t.Errorf("detail = %+v, want wholly from GraphQL", d)
+	}
+}
+
+func TestForgedFetchDetailsThreadTruncationDoesNotFallBack(t *testing.T) {
+	c := conversationChange(pr7.change())
+	c.Conversation.ThreadsTruncated = true
+	c.Conversation.ReviewThreads[0].CommentsTruncated = true
+	g, _ := fakeGitHub(t, func(r ghReq) (int, string) {
+		return http.StatusOK, aliasedBody(r, detailNode(""))
+	})
+	fc, _ := fakeDaemon(t, fakeHandlers{change: changeServes(map[int]forge.Change{7: c})})
+
+	details, _, err := NewForgedSource(g, fc).FetchDetails([]PRRef{pr7.ref()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := details[pr7.ref()]; len(d.Comments) != 1 || d.Comments[0].Body != "bump" {
+		t.Errorf("comments = %+v, want forged's: thread truncation does not concern the overlay", d.Comments)
+	}
+}
+
+func TestForgedFetchDetailsDeadDaemonUsesGraphQL(t *testing.T) {
+	g, _ := fakeGitHub(t, func(r ghReq) (int, string) {
+		return http.StatusOK, aliasedBody(r, detailNode(""))
+	})
+	details, raws, err := NewForgedSource(g, deadClient(t)).FetchDetails([]PRRef{pr7.ref()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if details[pr7.ref()].MergeStateStatus != "GQL" || len(raws[pr7.ref()]) == 0 {
+		t.Errorf("detail = %+v, want GraphQL's", details[pr7.ref()])
 	}
 }
