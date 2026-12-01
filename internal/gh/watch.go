@@ -96,7 +96,7 @@ func (w *ForgedWatcher) SetRefs(refs []PRRef) {
 		if _, ok := w.streams[r]; ok {
 			continue
 		}
-		ctx, cancel := context.WithCancel(w.ctx)
+		ctx, cancel := context.WithCancel(w.ctx) //nolint:gosec // G118: cancel is kept in w.streams and called on drop or Close
 		w.streams[r] = cancel
 		go w.run(ctx, r)
 	}
