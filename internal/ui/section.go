@@ -316,6 +316,12 @@ func (s *PRSection) ApplyChecks(checks map[gh.PRRef][]gh.Check) {
 	}
 }
 
+// ReplacePR swaps in p for the stored PR with the same ref, keeping its
+// position: an event-driven update must not reorder rows under the user.
+func (s *PRSection) ReplacePR(p gh.PR) bool {
+	return s.updatePR(p.Ref(), func(old *gh.PR) { *old = p })
+}
+
 // updatePR applies fn to the stored PR r. ok is false when the board does not
 // hold it.
 func (s *PRSection) updatePR(r gh.PRRef, fn func(*gh.PR)) bool {

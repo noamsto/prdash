@@ -243,6 +243,12 @@ type cascadeRun struct {
 	chain, link int // cursor into plan.chains
 	probes      int // probes spent on the current wait
 
+	// probeSeq ties each safety tick and probe read to the beat that issued it:
+	// an event-fired probe bumps it, which retires the tick still pending.
+	probeSeq      int
+	probeInflight bool // a probe read is out; further beats only set probeAgain
+	probeAgain    bool
+
 	// lastProbeErr is the most recent probe's error for the current wait, so
 	// exhaustion can tell "GitHub genuinely never resolved the state" (nil)
 	// from "the probe itself kept failing" (persistent transport/auth/rate-

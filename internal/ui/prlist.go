@@ -49,6 +49,8 @@ type Model struct {
 	detailSource      gh.DetailSource      // batched per-PR detail backend
 	checksSource      gh.ChecksSource      // rollup-only backend for the live-checks poll
 	stateSource       gh.StateSource       // held-row lookup backend
+	watchSource       gh.WatchSource       // change-event push backend; nil polls only
+	prRefresher       gh.PRRefresher       // max-age-0 single-PR read for an event's row
 	issueSource       gh.IssueSource       // issue-list backend
 	issueDetailSource gh.IssueDetailSource // per-issue detail backend
 	viewerSource      gh.ViewerSource      // viewer-login backend
@@ -123,39 +125,46 @@ type Model struct {
 	logErr            error  // last log fetch error
 	logSteps          []logStep
 	logLines          []logLine
-	logCursor         int                  // line cursor within logLines
-	logStyled         []string             // renderLogBody cache: styled line (no gutter) per logLines index
-	logStyledW        int                  // width logStyled was built at; a change rebuilds it
-	logCache          map[string][]logStep // keyed by logCacheKey(job, all)
-	loaded            bool                 // first live fetch has returned; distinguishes empty from loading
-	emptyNotice       string               // overrides the empty-board hint (e.g. issues disabled on this repo)
-	refreshing        bool                 // a list fetch for the current filter is in flight
-	refreshSeq        int                  // bumped per by-name refresh that also reads the daemon's cache
-	cachedSeq         int                  // the refreshSeq whose cached paint may still land; 0 when none is pending
-	spinning          bool                 // the refresh spinner tick loop is running
-	spinnerFrame      int                  // advancing index into spinnerFrames
-	polling           bool                 // the live-checks poll tick loop is running
-	now               func() time.Time     // clock for check elapsed times; nil means time.Now
-	pollQuietBeats    int                  // poll beats since a key was handled; pauses the fetch at pollIdleBeats
-	keyPresses        int                  // bumped per handled key; a stack load drops its prompt if any key arrived since S
-	actionStatus      *actionStat          // transient inline-action progress shown by the header
-	cascade           *cascadeRun          // live cascade run; nil when none
-	pendingCascade    *cascadePlan         // plan awaiting the y/n prompt
-	cascadeReport     []string             // settled cascade's per-PR report; nil when none
-	stackSource       gh.StackSource       // stack-membership + merge-queue lookup backend
-	crossSource       gh.CrossRepoPRSource // other-repo open PRs for the default board; nil disables the cross-repo search
-	stackLoadSeq      int                  // bumped per stack-merge load; a stackPlanLoadedMsg from another load is dropped
-	stackLoad         *actionStat          // the in-flight stack load's badge; nil when no load is in flight
-	pendingStackMerge *stackMergePlan      // loaded stack plan awaiting the y/n prompt
-	stackMerge        *stackMergeRun       // live stack-merge run; nil when none
-	stackRunID        int                  // bumped per stack-merge run; beat msgs carry it
-	previewMax        bool                 // z: preview takes full width, list hidden
-	hideDrafts        bool                 // D: exclude draft PRs from the board
-	byAuthor          bool                 // g: group the default board by author instead of Review/Mine/Others
-	repoFold          map[string]bool      // explicit per-repo fold state; every group starts expanded
-	crossPRs          []gh.PR              // other repos' open PRs the default board groups below the launch repo's
-	lastReview        []gh.PR              // the launch repo halves behind the latest sections paint, so a
-	lastReviewed      []gh.PR              // per-repo refresh of another repo repaints without refetching them
+	logCursor         int                    // line cursor within logLines
+	logStyled         []string               // renderLogBody cache: styled line (no gutter) per logLines index
+	logStyledW        int                    // width logStyled was built at; a change rebuilds it
+	logCache          map[string][]logStep   // keyed by logCacheKey(job, all)
+	loaded            bool                   // first live fetch has returned; distinguishes empty from loading
+	emptyNotice       string                 // overrides the empty-board hint (e.g. issues disabled on this repo)
+	refreshing        bool                   // a list fetch for the current filter is in flight
+	refreshSeq        int                    // bumped per by-name refresh that also reads the daemon's cache
+	cachedSeq         int                    // the refreshSeq whose cached paint may still land; 0 when none is pending
+	spinning          bool                   // the refresh spinner tick loop is running
+	spinnerFrame      int                    // advancing index into spinnerFrames
+	polling           bool                   // the live-checks poll tick loop is running
+	pollGen           int                    // bumped when the poll loop restarts; older loops' ticks are dropped
+	watchLive         bool                   // events are flowing, so timers only back them up
+	watchReading      bool                   // a waitWatchCmd is outstanding
+	watchRefs         map[gh.PRRef]bool      // the set last handed to the watch source
+	watchInflight     map[gh.PRRef]bool      // refs with an event-triggered read in flight; the zero ref is the list refresh
+	watchDirty        map[gh.PRRef]watchRead // the read an event asked for while one was in flight
+	uncovered         map[gh.PRRef]bool      // refs the watch source cannot stream
+	now               func() time.Time       // clock for check elapsed times; nil means time.Now
+	pollQuietBeats    int                    // poll beats since a key was handled; pauses the fetch at pollIdleBeats
+	keyPresses        int                    // bumped per handled key; a stack load drops its prompt if any key arrived since S
+	actionStatus      *actionStat            // transient inline-action progress shown by the header
+	cascade           *cascadeRun            // live cascade run; nil when none
+	pendingCascade    *cascadePlan           // plan awaiting the y/n prompt
+	cascadeReport     []string               // settled cascade's per-PR report; nil when none
+	stackSource       gh.StackSource         // stack-membership + merge-queue lookup backend
+	crossSource       gh.CrossRepoPRSource   // other-repo open PRs for the default board; nil disables the cross-repo search
+	stackLoadSeq      int                    // bumped per stack-merge load; a stackPlanLoadedMsg from another load is dropped
+	stackLoad         *actionStat            // the in-flight stack load's badge; nil when no load is in flight
+	pendingStackMerge *stackMergePlan        // loaded stack plan awaiting the y/n prompt
+	stackMerge        *stackMergeRun         // live stack-merge run; nil when none
+	stackRunID        int                    // bumped per stack-merge run; beat msgs carry it
+	previewMax        bool                   // z: preview takes full width, list hidden
+	hideDrafts        bool                   // D: exclude draft PRs from the board
+	byAuthor          bool                   // g: group the default board by author instead of Review/Mine/Others
+	repoFold          map[string]bool        // explicit per-repo fold state; every group starts expanded
+	crossPRs          []gh.PR                // other repos' open PRs the default board groups below the launch repo's
+	lastReview        []gh.PR                // the launch repo halves behind the latest sections paint, so a
+	lastReviewed      []gh.PR                // per-repo refresh of another repo repaints without refetching them
 	lastOpen          []gh.PR
 	showPicker        bool
 	pickerMode        string // "author" | "reviewer"
@@ -201,8 +210,10 @@ func NewModel(dir, filter string, c *cache.Cache) Model {
 		actions: action.DefaultPRActions(),
 		detail:  map[gh.PRRef]gh.PRDetail{}, detailErr: map[gh.PRRef]error{}, fresh: map[gh.PRRef]bool{}, settling: map[gh.PRRef]bool{},
 		reviewRequested: map[gh.PRRef]bool{}, reviewedSet: map[gh.PRRef]bool{},
-		ciRerun: map[gh.PRRef]time.Time{},
-		held:    map[gh.PRRef]string{}, sessionMerged: map[gh.PRRef]time.Time{},
+		ciRerun:   map[gh.PRRef]time.Time{},
+		watchRefs: map[gh.PRRef]bool{}, watchInflight: map[gh.PRRef]bool{},
+		watchDirty: map[gh.PRRef]watchRead{}, uncovered: map[gh.PRRef]bool{},
+		held: map[gh.PRRef]string{}, sessionMerged: map[gh.PRRef]time.Time{},
 		repoFold:    map[string]bool{},
 		issueDetail: map[int]gh.IssueDetail{}, issueFresh: map[int]bool{},
 		previewN:        2,
@@ -226,6 +237,13 @@ func (m *Model) SetPRSource(s gh.PRSource) { m.prSource = s }
 // SetDetailSource installs the batched per-PR detail backend: the
 // refresh/prefetch path fetches the whole visible window in one request.
 func (m *Model) SetDetailSource(s gh.DetailSource) { m.detailSource = s }
+
+// SetWatchSource installs the change-event backend that makes the live-checks
+// poll a backstop while events flow.
+func (m *Model) SetWatchSource(s gh.WatchSource) { m.watchSource = s }
+
+// SetPRRefresher installs the backend that re-reads one PR for a change event.
+func (m *Model) SetPRRefresher(r gh.PRRefresher) { m.prRefresher = r }
 
 // SetStackSource installs the stack-membership backend the stack merge loads
 // its plan from.
@@ -339,8 +357,19 @@ const ciRerunWindow = 2 * time.Minute
 // stale one.
 const ciRerunRecheck = 12 * time.Second
 
-func delayedRefreshCmd() tea.Cmd {
-	return tea.Tick(ciRerunRecheck, func(time.Time) tea.Msg { return delayedRefreshMsg{} })
+// delayedRefresh is the post-rerun read's delay and message. While events are
+// live the new runs announce themselves, so only the window's expiry needs a
+// read.
+func (m Model) delayedRefresh() (time.Duration, tea.Msg) {
+	if m.watchLive {
+		return ciRerunWindow, ciRerunSweepMsg{}
+	}
+	return ciRerunRecheck, delayedRefreshMsg{}
+}
+
+func (m Model) delayedRefreshCmd() tea.Cmd {
+	d, msg := m.delayedRefresh()
+	return tea.Tick(d, func(time.Time) tea.Msg { return msg })
 }
 
 // applyCIRerun repaints the checks of PRs that just had them re-triggered as
@@ -2009,8 +2038,9 @@ func (m Model) cacheFreshFor(key string, ttl time.Duration) bool {
 	return m.cache != nil && m.cache.Fresh(key, ttl)
 }
 
-func checksPollTick(d time.Duration) tea.Cmd {
-	return tea.Tick(d, func(time.Time) tea.Msg { return checksPollMsg{} })
+func (m Model) checksPollTick() tea.Cmd {
+	gen := m.pollGen
+	return tea.Tick(m.checksPollDelay(), func(time.Time) tea.Msg { return checksPollMsg{gen: gen} })
 }
 
 // checksPollDelay spaces the next beat: hot while a running check belongs to the
@@ -2019,6 +2049,9 @@ func (m Model) checksPollDelay() time.Duration {
 	ps, ok := m.section.(*PRSection)
 	if !ok {
 		return pollIntervalCold
+	}
+	if m.watchLive && !m.runningUncovered(ps) {
+		return watchBackstop
 	}
 	cursorRef, _ := m.cursorRef()
 	for _, i := range runningCheckRows(ps, m.held) {
@@ -2040,7 +2073,10 @@ func (m *Model) cascadeDispatch(step cascadeStep) tea.Cmd {
 		r := m.cascade
 		link := r.plan.chains[r.chain][r.link]
 		r.stat.run = fmt.Sprintf("Waiting on #%d · %d/%d", link.pr.Number, r.probes+1, cascadeWaitProbes)
-		return tea.Tick(cascadeProbeEvery, func(time.Time) tea.Msg { return cascadeProbeMsg{} })
+		r.probeSeq++
+		seq := r.probeSeq
+		tick := tea.Tick(cascadeProbeEvery, func(time.Time) tea.Msg { return cascadeProbeMsg{seq: seq} })
+		return tea.Batch(tick, m.syncWatchCmd())
 	default: // cascadeSettle
 		return m.cascadeSettleCmd()
 	}
@@ -2053,14 +2089,25 @@ func (m *Model) cascadeDispatch(step cascadeStep) tea.Cmd {
 func (m *Model) cascadeProbeFetchCmd() tea.Cmd {
 	r := m.cascade
 	ref := r.plan.chains[r.chain][r.link].pr.Ref()
+	seq := r.probeSeq
 	src := m.detailSource
+	var refresher gh.PRRefresher
+	if m.watchLive {
+		refresher = m.prRefresher
+	}
 	return func() tea.Msg {
+		if refresher != nil {
+			if pr, err := refresher.RefreshPR(ref); err == nil {
+				d := gh.PRDetail{Mergeable: pr.Mergeable, MergeStateStatus: pr.MergeStateStatus}
+				return cascadeProbedMsg{seq: seq, ref: ref, detail: d, ok: true, forged: true}
+			}
+		}
 		details, raws, err := src.FetchDetails([]gh.PRRef{ref})
 		if err != nil {
-			return cascadeProbedMsg{ref: ref, err: err}
+			return cascadeProbedMsg{seq: seq, ref: ref, err: err}
 		}
 		d, ok := details[ref]
-		return cascadeProbedMsg{ref: ref, detail: d, raw: raws[ref], ok: ok}
+		return cascadeProbedMsg{seq: seq, ref: ref, detail: d, raw: raws[ref], ok: ok}
 	}
 }
 
@@ -2180,12 +2227,13 @@ func (m Model) pollBusy() bool {
 // maybeStartPoll kicks the poll loop when a fetch reveals running checks, unless
 // it is already running (one loop only, like the spinner).
 func (m *Model) maybeStartPoll() tea.Cmd {
+	sync := m.syncWatchCmd()
 	if m.polling || !m.anyChecksRunning() {
-		return nil
+		return sync
 	}
 	m.polling = true
 	m.pollQuietBeats = 0
-	return checksPollTick(m.checksPollDelay())
+	return tea.Batch(sync, m.checksPollTick())
 }
 
 // pollChecksCmd refetches the rollup for every row with an in-flight check, in
@@ -3161,46 +3209,35 @@ func (m Model) updateMsg(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, spinnerTick()
 	case checksPollMsg:
+		if msg.gen != m.pollGen {
+			return m, nil
+		}
 		if !m.anyChecksRunning() {
 			m.polling = false
 			return m, nil
 		}
 		if m.pollBusy() {
-			return m, checksPollTick(m.checksPollDelay()) // skip this beat, keep the loop alive
+			return m, m.checksPollTick() // skip this beat, keep the loop alive
 		}
 		if m.pollQuietBeats >= pollIdleBeats {
 			// Idle: keep ticking so a key resumes us, but skip the fetch. The loop no
 			// longer self-retires while paused — anyChecksRunning() only goes false via
 			// a fetch that lands — so it re-arms until a backgroundRefresh settles it.
-			return m, checksPollTick(m.checksPollDelay())
+			return m, m.checksPollTick()
 		}
 		if m.rateLimited() {
-			return m, checksPollTick(m.checksPollDelay())
+			return m, m.checksPollTick()
 		}
 		m.pollQuietBeats++
-		return m, tea.Batch(m.pollChecksCmd(), checksPollTick(m.checksPollDelay()))
+		return m, tea.Batch(m.pollChecksCmd(), m.checksPollTick())
 	case checksFetchedMsg:
 		ps, ok := m.section.(*PRSection)
 		if !ok {
 			return m, nil
 		}
-		before := runningRefs(ps, m.held)
-		ps.ApplyChecks(msg.checks)
-		after := runningRefs(ps, m.held)
-		var settled []gh.PRRef
-		for r := range before {
-			if _, still := after[r]; !still {
-				settled = append(settled, r)
-				delete(m.fresh, r)
-				m.settling[r] = true
-			}
-		}
-		m.repaintActive()
 		// No reschedule: the tick armed alongside this fetch is still in flight, and
 		// it retires the loop itself once nothing is pending.
-		// The cached detail's merge state was read while CI ran; the poll stops once
-		// nothing is pending, so nothing else would refresh it.
-		refetch := m.batchDetailCmd(settled)
+		refetch := m.applyRollups(ps, func() { ps.ApplyChecks(msg.checks) })
 		if msg.err != nil {
 			return m, tea.Batch(m.hint("Checks: "+msg.err.Error()), refetch)
 		}
@@ -3326,7 +3363,7 @@ func (m Model) updateMsg(msg tea.Msg) (tea.Model, tea.Cmd) {
 			for _, r := range stat.refs {
 				m.ciRerun[r] = stamp
 			}
-			cmds = append(cmds, delayedRefreshCmd())
+			cmds = append(cmds, m.delayedRefreshCmd())
 		}
 		// A partial cascade still landed merge commits and re-triggered CI on the
 		// links that succeeded, even though the run as a whole failed — those
@@ -3355,7 +3392,7 @@ func (m Model) updateMsg(msg tea.Msg) (tea.Model, tea.Cmd) {
 				stamped = true
 			}
 			if stamped {
-				cmds = append(cmds, delayedRefreshCmd())
+				cmds = append(cmds, m.delayedRefreshCmd())
 			}
 		}
 		return m, tea.Batch(cmds...)
@@ -3365,15 +3402,19 @@ func (m Model) updateMsg(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, m.cascadeDispatch(m.cascade.onUpdated(msg.err))
 	case cascadeProbeMsg:
-		if m.cascade == nil {
+		if m.cascade == nil || (msg.seq != 0 && msg.seq != m.cascade.probeSeq) {
 			return m, nil
 		}
-		return m, m.cascadeProbeFetchCmd()
+		return m, m.cascadeProbeNow()
 	case cascadeProbedMsg:
 		if m.cascade == nil {
 			return m, nil
 		}
 		r := m.cascade
+		if msg.seq != 0 && msg.seq != r.probeSeq {
+			return m, nil
+		}
+		r.probeInflight = false
 		var mergeable, mss string
 		if msg.err == nil && msg.ok {
 			// Take the probe verbatim, UNKNOWN included — do NOT run this through
@@ -3384,14 +3425,22 @@ func (m Model) updateMsg(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// (MERGEABLE, BEHIND) reads as "settled" on the very first beat and
 			// the wait this whole mechanism exists for never happens.
 			mergeable, mss = msg.detail.Mergeable, msg.detail.MergeStateStatus
-			m.detail[msg.ref] = msg.detail
-			delete(m.detailErr, msg.ref) // a live probe is a successful detail load
-			m.fresh[msg.ref] = true
-			if m.cache != nil && msg.raw != nil {
-				m.cache.Set(detailKey(msg.ref.Repo, msg.ref.Number), msg.raw)
+			if !msg.forged {
+				m.detail[msg.ref] = msg.detail
+				delete(m.detailErr, msg.ref) // a live probe is a successful detail load
+				m.fresh[msg.ref] = true
+				if m.cache != nil && msg.raw != nil {
+					m.cache.Set(detailKey(msg.ref.Repo, msg.ref.Number), msg.raw)
+				}
 			}
 		}
-		return m, m.cascadeDispatch(r.onProbed(mergeable, mss, msg.err))
+		step := r.onProbed(mergeable, mss, msg.err)
+		next := m.cascadeDispatch(step)
+		if step == cascadeProbe && r.probeAgain {
+			r.probeAgain = false
+			return m, tea.Batch(next, m.cascadeProbeNow())
+		}
+		return m, next
 	case stackPlanLoadedMsg:
 		if msg.seq != m.stackLoadSeq {
 			return m, nil
@@ -3437,7 +3486,21 @@ func (m Model) updateMsg(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.actionStatus = nil
 		}
 		return m, nil
-	case delayedRefreshMsg:
+	case watchEventMsg:
+		return m, m.handleWatchEvent(msg.ev)
+	case watchChecksMsg:
+		return m, m.handleWatchChecks(msg)
+	case prRefreshedMsg:
+		return m, m.handlePRRefreshed(msg)
+	case watchStateDoneMsg:
+		var zero gh.PRRef
+		delete(m.watchInflight, zero)
+		if _, queued := m.watchDirty[zero]; queued {
+			delete(m.watchDirty, zero)
+			return m, m.startStateRefresh()
+		}
+		return m, nil
+	case delayedRefreshMsg, ciRerunSweepMsg:
 		return m, m.backgroundRefresh()
 	case tea.WindowSizeMsg:
 		m.termW, m.termH = msg.Width, msg.Height

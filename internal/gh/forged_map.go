@@ -1,6 +1,7 @@
 package gh
 
 import (
+	"slices"
 	"strings"
 	"time"
 
@@ -115,4 +116,49 @@ func mapForgedState(c forge.Change) ItemState {
 	st := ItemState{State: strings.ToUpper(string(c.State)), MergedAt: c.MergedAt, ClosedAt: c.ClosedAt}
 	sanitize(&st)
 	return st
+}
+
+func conversationTruncated(c forge.Change) bool {
+	cv := c.Conversation
+	if cv == nil || c.ReviewsTruncated || cv.ThreadsTruncated || cv.CommentsTruncated || cv.ReviewsTruncated {
+		return true
+	}
+	return slices.ContainsFunc(cv.ReviewThreads, func(t forge.ReviewThread) bool { return t.CommentsTruncated })
+}
+
+// overlayForgedDetail replaces the fields the daemon serves and keeps d's
+// files, review requests, latest reviews and review threads (forged's thread
+// comments carry no diff hunk, which the thread view renders).
+func overlayForgedDetail(d PRDetail, c forge.Change) PRDetail {
+	d.MergeStateStatus = strings.ToUpper(c.MergeState)
+	d.Mergeable = mapForgedMergeable(c.Mergeable)
+	d.IsDraft = c.Draft
+	cv := c.Conversation
+	d.Comments = nil
+	for _, fc := range cv.Comments {
+		var cm Comment
+		cm.Author.Login = forgedLogin(fc.Author)
+		cm.Body = fc.Body
+		cm.CreatedAt = fc.CreatedAt
+		d.Comments = append(d.Comments, cm)
+	}
+	d.Reviews = make([]Review, 0, len(cv.Reviews))
+	for _, fr := range cv.Reviews {
+		var rv Review
+		rv.Author.Login = forgedLogin(fr.Author)
+		rv.Body = fr.Body
+		rv.State = strings.ToUpper(fr.State)
+		rv.SubmittedAt = fr.SubmittedAt
+		d.Reviews = append(d.Reviews, rv)
+	}
+	sanitize(&d)
+	return d
+}
+
+// forgedLogin adds the "app/" prefix actorLogin gives GraphQL Bot actors.
+func forgedLogin(a forge.Actor) string {
+	if a.IsBot && a.Login != "" {
+		return "app/" + a.Login
+	}
+	return a.Login
 }
