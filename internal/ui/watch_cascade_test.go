@@ -152,3 +152,43 @@ func TestCascadeQueuedEventProbesAgainWhileUnresolved(t *testing.T) {
 		t.Errorf("an unresolved wait with a queued event must probe once more: %d -> %d", reads, r.fr.calls())
 	}
 }
+
+func TestCascadeEventStillProbesWhenBoardSwitched(t *testing.T) {
+	fd := &sequencedDetailSource{readings: []gh.PRDetail{{Mergeable: "MERGEABLE", MergeStateStatus: "BEHIND"}}}
+	r, _ := cascadeWaitRig(t, fd)
+	r.live(t)
+	link := r.m.cascade.plan.chains[0][r.m.cascade.link].pr.Ref()
+	r.m.paintPRs([]gh.PR{{Number: 9, Author: author("me")}}, true)
+	if r.m.onBoard(link) {
+		t.Fatal("setup: the link must be off the board")
+	}
+	r.fr.prs[link] = gh.PR{Mergeable: "MERGEABLE", MergeStateStatus: "BEHIND"}
+
+	msgs := r.event(t, link, "head.changed")
+	if len(msgsOfType[cascadeProbedMsg](msgs)) != 1 {
+		t.Fatalf("an event for the waited-on link must probe even off the board: %v", msgs)
+	}
+	if r.fr.calls() != 1 {
+		t.Errorf("refresher calls = %d, want the probe only (no row read off the board)", r.fr.calls())
+	}
+}
+
+func TestCascadeTickLongerWhileLive(t *testing.T) {
+	r, _ := cascadeWaitRig(t, &sequencedDetailSource{readings: []gh.PRDetail{{}}})
+	if got := r.m.cascadeTickEvery(); got != cascadeProbeEvery {
+		t.Errorf("not live tick = %v, want %v", got, cascadeProbeEvery)
+	}
+	r.live(t)
+	if got := r.m.cascadeTickEvery(); got != cascadeLiveSafetyEvery {
+		t.Errorf("live tick = %v, want %v", got, cascadeLiveSafetyEvery)
+	}
+}
+
+func TestCascadeNewWaitDropsQueuedProbe(t *testing.T) {
+	r, _ := cascadeWaitRig(t, &sequencedDetailSource{readings: []gh.PRDetail{{}}})
+	r.m.cascade.probeAgain = true
+	r.m.cascadeDispatch(cascadeProbe)
+	if r.m.cascade.probeAgain {
+		t.Error("starting a wait must clear a probe queued for an earlier one")
+	}
+}

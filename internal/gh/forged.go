@@ -257,10 +257,10 @@ func (s ForgedSource) RefreshPR(ref PRRef) (PR, error) {
 	return mapForgedPR(c), nil
 }
 
-// FetchDetails takes the conversation fields (comments, reviews, threads) and
-// the merge scalars from the daemon and everything it does not serve (files,
-// review requests, latest reviews) from GraphSource, one aliased call as
-// before. A ref the daemon fails or truncates keeps GraphSource's detail whole.
+// FetchDetails takes comments and reviews from the daemon and everything else
+// from GraphSource, one aliased call as before: the merge scalars stay live
+// because callers decide merges on them, and threads lack diff hunks. A ref the
+// daemon fails or truncates keeps GraphSource's detail whole.
 func (s ForgedSource) FetchDetails(refs []PRRef) (map[PRRef]PRDetail, map[PRRef][]byte, error) {
 	details, raws, err := s.graph.FetchDetails(refs)
 	have := make([]PRRef, 0, len(details))

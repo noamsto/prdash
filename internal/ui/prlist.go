@@ -141,6 +141,9 @@ type Model struct {
 	watchLive         bool                   // events are flowing, so timers only back them up
 	watchReading      bool                   // a waitWatchCmd is outstanding
 	watchRefs         map[gh.PRRef]bool      // the set last handed to the watch source
+	watchSeq          uint64                 // stamps each SetRefs command; watch.setRefs drops a stale one
+	watch             *watchState            // shared with the SetRefs commands
+	watchFails        map[gh.PRRef]int       // consecutive failed event reads per ref
 	watchInflight     map[gh.PRRef]bool      // refs with an event-triggered read in flight; the zero ref is the list refresh
 	watchDirty        map[gh.PRRef]watchRead // the read an event asked for while one was in flight
 	uncovered         map[gh.PRRef]bool      // refs the watch source cannot stream
@@ -213,6 +216,7 @@ func NewModel(dir, filter string, c *cache.Cache) Model {
 		ciRerun:   map[gh.PRRef]time.Time{},
 		watchRefs: map[gh.PRRef]bool{}, watchInflight: map[gh.PRRef]bool{},
 		watchDirty: map[gh.PRRef]watchRead{}, uncovered: map[gh.PRRef]bool{},
+		watch: &watchState{}, watchFails: map[gh.PRRef]int{},
 		held: map[gh.PRRef]string{}, sessionMerged: map[gh.PRRef]time.Time{},
 		repoFold:    map[string]bool{},
 		issueDetail: map[int]gh.IssueDetail{}, issueFresh: map[int]bool{},
@@ -2074,12 +2078,20 @@ func (m *Model) cascadeDispatch(step cascadeStep) tea.Cmd {
 		link := r.plan.chains[r.chain][r.link]
 		r.stat.run = fmt.Sprintf("Waiting on #%d · %d/%d", link.pr.Number, r.probes+1, cascadeWaitProbes)
 		r.probeSeq++
+		r.probeAgain = false // a beat queued for an earlier wait says nothing about this one
 		seq := r.probeSeq
-		tick := tea.Tick(cascadeProbeEvery, func(time.Time) tea.Msg { return cascadeProbeMsg{seq: seq} })
+		tick := tea.Tick(m.cascadeTickEvery(), func(time.Time) tea.Msg { return cascadeProbeMsg{seq: seq} })
 		return tea.Batch(tick, m.syncWatchCmd())
 	default: // cascadeSettle
 		return m.cascadeSettleCmd()
 	}
+}
+
+func (m Model) cascadeTickEvery() time.Duration {
+	if m.watchLive {
+		return cascadeLiveSafetyEvery
+	}
+	return cascadeProbeEvery
 }
 
 // cascadeProbeFetchCmd fires the beat's single FetchDetails call. It never
@@ -3434,10 +3446,10 @@ func (m Model) updateMsg(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 			}
 		}
+		again := r.probeAgain
 		step := r.onProbed(mergeable, mss, msg.err)
 		next := m.cascadeDispatch(step)
-		if step == cascadeProbe && r.probeAgain {
-			r.probeAgain = false
+		if step == cascadeProbe && again {
 			return m, tea.Batch(next, m.cascadeProbeNow())
 		}
 		return m, next
@@ -3492,6 +3504,11 @@ func (m Model) updateMsg(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.handleWatchChecks(msg)
 	case prRefreshedMsg:
 		return m, m.handlePRRefreshed(msg)
+	case watchRetryMsg:
+		if !m.onBoard(msg.ref) {
+			return m, nil
+		}
+		return m, m.startWatchRead(msg.ref, msg.kind)
 	case watchStateDoneMsg:
 		var zero gh.PRRef
 		delete(m.watchInflight, zero)

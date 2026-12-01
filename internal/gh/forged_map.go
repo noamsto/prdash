@@ -1,7 +1,6 @@
 package gh
 
 import (
-	"slices"
 	"strings"
 	"time"
 
@@ -120,19 +119,14 @@ func mapForgedState(c forge.Change) ItemState {
 
 func conversationTruncated(c forge.Change) bool {
 	cv := c.Conversation
-	if cv == nil || c.ReviewsTruncated || cv.ThreadsTruncated || cv.CommentsTruncated || cv.ReviewsTruncated {
-		return true
-	}
-	return slices.ContainsFunc(cv.ReviewThreads, func(t forge.ReviewThread) bool { return t.CommentsTruncated })
+	return cv == nil || c.ReviewsTruncated || cv.CommentsTruncated || cv.ReviewsTruncated
 }
 
-// overlayForgedDetail replaces the fields the daemon serves and keeps d's
-// files, review requests, latest reviews and review threads (forged's thread
-// comments carry no diff hunk, which the thread view renders).
+// overlayForgedDetail replaces d's comments and reviews with the daemon's and
+// keeps everything else, including GraphQL's live merge scalars (the daemon's
+// are cached) and the review threads (forged's thread comments carry no diff
+// hunk, which the thread view renders).
 func overlayForgedDetail(d PRDetail, c forge.Change) PRDetail {
-	d.MergeStateStatus = strings.ToUpper(c.MergeState)
-	d.Mergeable = mapForgedMergeable(c.Mergeable)
-	d.IsDraft = c.Draft
 	cv := c.Conversation
 	d.Comments = nil
 	for _, fc := range cv.Comments {

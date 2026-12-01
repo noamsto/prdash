@@ -302,6 +302,12 @@ type prRefreshedMsg struct {
 	err error
 }
 
+// watchRetryMsg re-runs a read of ref that failed.
+type watchRetryMsg struct {
+	ref  gh.PRRef
+	kind watchRead
+}
+
 // watchStateDoneMsg ends a state.changed coalescing window.
 type watchStateDoneMsg struct{}
 

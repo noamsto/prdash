@@ -153,6 +153,7 @@ func TestWatcherEventSurfacesForItsRef(t *testing.T) {
 	w.SetRefs([]PRRef{ref7})
 
 	expectWatch(t, w, WatchEvent{Type: WatchUp})
+	expectWatch(t, w, WatchEvent{ref7, "resync"})
 	feed.send(7, changeEvent(forge.EventChecksCompleted, 7, 1))
 	expectWatch(t, w, WatchEvent{ref7, "checks.completed"})
 
@@ -168,7 +169,7 @@ func TestWatcherEventSurfacesForItsRef(t *testing.T) {
 	}
 }
 
-func TestWatcherFirstConnectNoResyncReconnectResumes(t *testing.T) {
+func TestWatcherEveryConnectResyncsAndReconnectResumes(t *testing.T) {
 	feed := newWatchFeed()
 	fc, dl := fakeDaemon(t, fakeHandlers{watch: feed.handle})
 	w := newTestWatcher(fc)
@@ -176,6 +177,7 @@ func TestWatcherFirstConnectNoResyncReconnectResumes(t *testing.T) {
 	w.SetRefs([]PRRef{ref7})
 
 	expectWatch(t, w, WatchEvent{Type: WatchUp})
+	expectWatch(t, w, WatchEvent{ref7, "resync"})
 	feed.send(7, changeEvent(forge.EventHeadChanged, 7, 5))
 	expectWatch(t, w, WatchEvent{ref7, "head.changed"})
 
@@ -203,6 +205,7 @@ func TestWatcherReconnectWithoutEventsSendsNoSince(t *testing.T) {
 	w.SetRefs([]PRRef{ref7})
 
 	expectWatch(t, w, WatchEvent{Type: WatchUp})
+	expectWatch(t, w, WatchEvent{ref7, "resync"})
 	feed.closeStream(7)
 	expectWatch(t, w, WatchEvent{ref7, "resync"})
 	if dl.calls("/v1/watch")[1].Query.Has("since") {
@@ -218,6 +221,7 @@ func TestWatcherForgedResyncMapsToStreamRef(t *testing.T) {
 	w.SetRefs([]PRRef{ref7})
 
 	expectWatch(t, w, WatchEvent{Type: WatchUp})
+	expectWatch(t, w, WatchEvent{ref7, "resync"})
 	feed.send(7, forge.ChangeEvent{Seq: 2, Type: forge.EventResync})
 	expectWatch(t, w, WatchEvent{ref7, "resync"})
 }
@@ -230,6 +234,7 @@ func TestWatcherHealthFollowsDaemon(t *testing.T) {
 	w.SetRefs([]PRRef{ref7})
 
 	expectWatch(t, w, WatchEvent{Type: WatchUp})
+	expectWatch(t, w, WatchEvent{ref7, "resync"})
 	ctl.stop()
 	expectWatch(t, w, WatchEvent{Type: WatchDown})
 	expectNoWatch(t, w)
@@ -255,11 +260,11 @@ func TestWatcherPerRefErrorIsUncoveredNotDown(t *testing.T) {
 	w.SetRefs([]PRRef{ref7, ref8})
 
 	got := map[WatchEvent]bool{}
-	for len(got) < 2 {
+	for len(got) < 3 {
 		got[nextWatch(t, w)] = true
 	}
-	if !got[WatchEvent{Type: WatchUp}] || !got[WatchEvent{ref8, "uncovered"}] {
-		t.Fatalf("events = %v, want Up and ref8 uncovered", got)
+	if !got[WatchEvent{Type: WatchUp}] || !got[WatchEvent{ref8, "uncovered"}] || !got[WatchEvent{ref7, "resync"}] {
+		t.Fatalf("events = %v, want Up, ref7 resync and ref8 uncovered", got)
 	}
 	expectNoWatch(t, w)
 
@@ -276,6 +281,7 @@ func TestWatcherSetRefsDiffsStreams(t *testing.T) {
 	w.SetRefs([]PRRef{ref7})
 	w.SetRefs([]PRRef{ref7})
 	expectWatch(t, w, WatchEvent{Type: WatchUp})
+	expectWatch(t, w, WatchEvent{ref7, "resync"})
 	waitUntil(t, "stream open", func() bool { return feed.active.Load() == 1 })
 	if n := len(dl.calls("/v1/watch")); n != 1 {
 		t.Errorf("connects after repeated SetRefs = %d, want 1", n)
@@ -283,6 +289,7 @@ func TestWatcherSetRefsDiffsStreams(t *testing.T) {
 
 	w.SetRefs([]PRRef{ref8})
 	waitUntil(t, "swap to ref8", func() bool { return feed.active.Load() == 1 && len(dl.calls("/v1/watch")) == 2 })
+	expectWatch(t, w, WatchEvent{ref8, "resync"})
 	if got := dl.calls("/v1/watch")[1].Query.Get("number"); got != "8" {
 		t.Errorf("second stream number = %q, want 8", got)
 	}
@@ -301,4 +308,23 @@ func TestWatcherCloseCancelsStreams(t *testing.T) {
 
 	w.Close()
 	waitUntil(t, "streams cancelled", func() bool { return feed.active.Load() == 0 })
+}
+
+func TestWatcherDownWaitsForRoomRatherThanBeingLost(t *testing.T) {
+	w := newTestWatcher(deadClient(t))
+	t.Cleanup(w.Close)
+	w.out = make(chan WatchEvent, 1)
+	w.out <- WatchEvent{ref8, "filler"}
+	w.up = true
+
+	done := make(chan struct{})
+	go func() {
+		w.setHealth(false)
+		close(done)
+	}()
+	time.Sleep(50 * time.Millisecond)
+
+	expectWatch(t, w, WatchEvent{ref8, "filler"})
+	expectWatch(t, w, WatchEvent{Type: WatchDown})
+	<-done
 }

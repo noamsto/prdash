@@ -2,6 +2,7 @@ package ui
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -148,8 +149,121 @@ func TestWatchRefreshErrorKeepsRow(t *testing.T) {
 	if len(r.m.watchInflight) != 0 {
 		t.Error("a failed read must free its slot")
 	}
+	if st := r.m.actionStatus; st == nil || !strings.Contains(st.fail, "daemon down") {
+		t.Errorf("a failed read must surface a hint, got %+v", st)
+	}
 }
 
+func TestWatchChecksErrorSurfacesHint(t *testing.T) {
+	r := newWatchRig(t, twoRunning()...)
+	a := r.m.launchRef(1)
+	r.send(t, watchChecksMsg{ref: a, err: errors.New("rate limited")})
+	if st := r.m.actionStatus; st == nil || st.fail != "Checks: rate limited" {
+		t.Errorf("hint = %+v, want \"Checks: rate limited\"", st)
+	}
+}
+
+func TestWatchRetryRerunsTheRead(t *testing.T) {
+	r := newWatchRig(t, twoRunning()...)
+	a := r.m.launchRef(1)
+	r.send(t, watchRetryMsg{ref: a, kind: readPR})
+	if r.fr.calls() != 1 || r.fr.got[0] != a {
+		t.Errorf("retry refreshed %v, want one read of #1", r.fr.got)
+	}
+	r.send(t, watchRetryMsg{ref: gh.PRRef{Repo: "owner/repo", Number: 99}, kind: readPR})
+	if r.fr.calls() != 1 {
+		t.Error("a retry for a PR no longer on the board must not read")
+	}
+}
+
+func TestWatchReadGivesUpAfterBoundedFailures(t *testing.T) {
+	r := newWatchRig(t, twoRunning()...)
+	r.m.viewerLogin = "me"
+	r.live(t)
+	a := r.m.launchRef(1)
+	boom := errors.New("boom")
+
+	for i := 1; i < watchMaxFails; i++ {
+		r.send(t, prRefreshedMsg{ref: a, err: boom})
+		if r.m.uncovered[a] || r.m.watchFails[a] != i {
+			t.Fatalf("after %d failures: uncovered=%v fails=%d, want still retrying", i, r.m.uncovered[a], r.m.watchFails[a])
+		}
+	}
+	if got := r.m.checksPollDelay(); got != watchBackstop {
+		t.Fatalf("delay before giving up = %v, want %v", got, watchBackstop)
+	}
+	r.send(t, prRefreshedMsg{ref: a, err: boom})
+	if !r.m.uncovered[a] {
+		t.Fatal("the last allowed failure must leave the ref to the timer")
+	}
+	if got := r.m.checksPollDelay(); got != pollIntervalHot {
+		t.Errorf("delay after giving up = %v, want %v", got, pollIntervalHot)
+	}
+}
+
+func TestWatchReadSuccessResetsFailures(t *testing.T) {
+	r := newWatchRig(t, twoRunning()...)
+	a := r.m.launchRef(1)
+	r.send(t, watchChecksMsg{ref: a, err: errors.New("boom")})
+	r.send(t, watchChecksMsg{ref: a, checks: map[gh.PRRef][]gh.Check{a: passing()}})
+	if r.m.watchFails[a] != 0 {
+		t.Errorf("fails after a success = %d, want 0", r.m.watchFails[a])
+	}
+}
+
+func TestWatchPRRefreshOverlaysMergeStateOnCachedDetail(t *testing.T) {
+	r := newWatchRig(t, gh.PR{Number: 1, Author: author("me"), State: "OPEN"})
+	a := r.m.launchRef(1)
+	r.m.detail[a] = gh.PRDetail{Mergeable: "MERGEABLE", MergeStateStatus: "CLEAN"}
+	r.fr.prs[a] = gh.PR{Repo: "owner/repo", Number: 1, Author: author("me"), State: "OPEN", Mergeable: "CONFLICTING", MergeStateStatus: "DIRTY"}
+
+	r.feed(t, r.event(t, a, "mergeable.changed"))
+
+	ps := r.m.section.(*PRSection)
+	p := ps.prAt(rowIndexOf(t, ps, 1))
+	d, ok := r.m.detail[a]
+	mergeable, mss := mergeState(p, d, ok)
+	if mergeable != "CONFLICTING" || mss != "DIRTY" {
+		t.Errorf("resolved merge state = %s/%s, want CONFLICTING/DIRTY", mergeable, mss)
+	}
+}
+
+func TestStateChangedRefreshesThePR(t *testing.T) {
+	r := newWatchRig(t, gh.PR{Number: 1, Author: author("me"), State: "OPEN"})
+	a := r.m.launchRef(1)
+	r.fr.prs[a] = gh.PR{Repo: "owner/repo", Number: 1, Author: author("me"), State: "MERGED"}
+	r.m.SetPRSource(stubSource{}) // the list refresh also runs; its result is not fed back
+
+	msgs := r.event(t, a, "state.changed")
+	if r.fr.calls() != 1 || r.fr.got[0] != a {
+		t.Fatalf("state.changed RefreshPR calls = %v, want exactly #1", r.fr.got)
+	}
+	r.feed(t, msgs)
+	ps := r.m.section.(*PRSection)
+	if got := ps.prAt(rowIndexOf(t, ps, 1)).State; got != "MERGED" {
+		t.Errorf("state = %q, want MERGED", got)
+	}
+}
+
+func TestSetRefsAppliedInOrderWhenCommandsRunReversed(t *testing.T) {
+	r := newWatchRig(t, gh.PR{Number: 1, StatusCheckRollup: passing()})
+	first := r.m.syncWatchCmd() // arms the reader too, so it is a batch
+	batch, ok := first().(tea.BatchMsg)
+	if !ok {
+		t.Fatalf("first sync = %T, want a batch of SetRefs and the reader", first())
+	}
+	r.m.setPRs([]gh.PR{{Number: 1, StatusCheckRollup: passing()}, {Number: 3, StatusCheckRollup: passing()}})
+	second := r.m.syncWatchCmd()
+
+	second() // the newer set lands first
+	batch[0]()
+	if got := r.fw.last(); len(got) != 2 {
+		t.Errorf("last applied set = %v, want the newer two-row set", got)
+	}
+	if r.fw.calls() != 1 {
+		t.Errorf("SetRefs calls = %d, want the stale one dropped", r.fw.calls())
+	}
+}
 func TestWatchChecksSettleRefetchesDetail(t *testing.T) {
 	r := newWatchRig(t, gh.PR{Number: 1, Author: author("me"), StatusCheckRollup: pending()})
 	a := r.m.launchRef(1)
@@ -360,4 +474,27 @@ func TestWatchRerunOverlay(t *testing.T) {
 			t.Errorf("CIState = %q, want the fetched pass", got)
 		}
 	})
+}
+
+func TestWatchEventsRepaintTheRow(t *testing.T) {
+	r := newWatchRig(t, gh.PR{Number: 1, Title: "one", Author: author("me"), StatusCheckRollup: pending()})
+	r.send(t, tea.WindowSizeMsg{Width: 120, Height: 40})
+	a := r.m.launchRef(1)
+	ps := r.m.section.(*PRSection)
+	i := rowIndexOf(t, ps, 1)
+	r.m.renderList()
+	before := r.m.rowText[i]
+
+	r.fc.ret = map[gh.PRRef][]gh.Check{a: failing()}
+	r.feed(t, r.event(t, a, "checks.completed"))
+	afterChecks := r.m.rowText[i]
+	if afterChecks == before {
+		t.Error("a checks event must repaint the row: text unchanged")
+	}
+
+	r.fr.prs[a] = gh.PR{Repo: "owner/repo", Number: 1, Title: "retitled", Author: author("me"), StatusCheckRollup: failing()}
+	r.feed(t, r.event(t, a, "head.changed"))
+	if r.m.rowText[i] == afterChecks {
+		t.Error("a PR refresh must repaint the row: text unchanged")
+	}
 }

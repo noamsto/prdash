@@ -115,22 +115,26 @@ func (w *ForgedWatcher) emit(ctx context.Context, ev WatchEvent) bool {
 	}
 }
 
-func (w *ForgedWatcher) setHealth(ctx context.Context, up bool) {
+// setHealth reports a health change on the watcher's own lifetime, not the
+// calling stream's, so dropping that stream's ref cannot lose the transition.
+func (w *ForgedWatcher) setHealth(up bool) {
 	w.healthMu.Lock()
 	defer w.healthMu.Unlock()
 	if w.up == up {
 		return
 	}
-	w.up = up
 	typ := WatchDown
 	if up {
 		typ = WatchUp
 	}
-	w.emit(ctx, WatchEvent{Type: typ})
+	if w.emit(w.ctx, WatchEvent{Type: typ}) {
+		w.up = up
+	}
 }
 
-// run keeps one PR's stream open until ctx ends. A reconnect resumes from the
-// last seen seq and reports a resync, since events may have been missed.
+// run keeps one PR's stream open until ctx ends. Every connect reports a
+// resync, since events may have been missed while no stream was open; a
+// reconnect resumes from the last seen seq.
 func (w *ForgedWatcher) run(ctx context.Context, ref PRRef) {
 	repo, err := forge.ParseRepo(ref.Repo)
 	if err != nil {
@@ -140,7 +144,7 @@ func (w *ForgedWatcher) run(ctx context.Context, ref PRRef) {
 	var (
 		last      uint64
 		seen      bool
-		resync    bool
+		resync    = true
 		uncovered bool
 		backoff   = w.minBackoff
 	)
@@ -156,7 +160,7 @@ func (w *ForgedWatcher) run(ctx context.Context, ref PRRef) {
 		if err != nil {
 			resync = true
 			if errors.Is(err, client.ErrUnavailable) {
-				w.setHealth(ctx, false)
+				w.setHealth(false)
 			} else if !uncovered {
 				uncovered = true
 				if !w.emit(ctx, WatchEvent{ref, WatchUncovered}) {
@@ -170,7 +174,7 @@ func (w *ForgedWatcher) run(ctx context.Context, ref PRRef) {
 			continue
 		}
 		backoff, uncovered = w.minBackoff, false
-		w.setHealth(ctx, true)
+		w.setHealth(true)
 		if resync && !w.emit(ctx, WatchEvent{ref, WatchResync}) {
 			return
 		}

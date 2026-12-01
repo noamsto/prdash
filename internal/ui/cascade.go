@@ -216,6 +216,9 @@ func buildCascadePlan(shown, seeds []gh.PR, state func(gh.PR) (mergeable, mss st
 const (
 	cascadeProbeEvery = 1500 * time.Millisecond
 	cascadeWaitProbes = 30
+	// While change events flow they fire the probes, so the tick is only a
+	// safety net and the probe budget lasts longer in wall-clock terms.
+	cascadeLiveSafetyEvery = 5 * time.Second
 )
 
 // cascadeStep is what the run decided to do next. The set is closed so the tea

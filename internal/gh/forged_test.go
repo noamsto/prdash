@@ -1264,8 +1264,8 @@ func TestForgedFetchDetailsOverlaysForgedFields(t *testing.T) {
 		t.Fatalf("FetchDetails: %v", err)
 	}
 	d := details[pr7.ref()]
-	if d.MergeStateStatus != "DIRTY" || d.Mergeable != "CONFLICTING" || !d.IsDraft {
-		t.Errorf("scalars = %q %q draft=%v, want forged DIRTY CONFLICTING true", d.MergeStateStatus, d.Mergeable, d.IsDraft)
+	if d.MergeStateStatus != "GQL" || d.Mergeable != "UNKNOWN" || d.IsDraft {
+		t.Errorf("scalars = %q %q draft=%v, want GraphQL's live GQL UNKNOWN false", d.MergeStateStatus, d.Mergeable, d.IsDraft)
 	}
 	if len(d.Comments) != 1 || d.Comments[0].Author.Login != "app/dependabot" || d.Comments[0].Body != "bump" {
 		t.Errorf("comments = %+v, want one sanitized comment by app/dependabot", d.Comments)
@@ -1309,6 +1309,24 @@ func TestForgedFetchDetailsTruncatedFallsBackToGraphQL(t *testing.T) {
 	d := details[pr7.ref()]
 	if d.MergeStateStatus != "GQL" || len(d.Comments) != 1 || d.Comments[0].Body != "from graphql" {
 		t.Errorf("detail = %+v, want wholly from GraphQL", d)
+	}
+}
+
+func TestForgedFetchDetailsThreadTruncationDoesNotFallBack(t *testing.T) {
+	c := conversationChange(pr7.change())
+	c.Conversation.ThreadsTruncated = true
+	c.Conversation.ReviewThreads[0].CommentsTruncated = true
+	g, _ := fakeGitHub(t, func(r ghReq) (int, string) {
+		return http.StatusOK, aliasedBody(r, detailNode(""))
+	})
+	fc, _ := fakeDaemon(t, fakeHandlers{change: changeServes(map[int]forge.Change{7: c})})
+
+	details, _, err := NewForgedSource(g, fc).FetchDetails([]PRRef{pr7.ref()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := details[pr7.ref()]; len(d.Comments) != 1 || d.Comments[0].Body != "bump" {
+		t.Errorf("comments = %+v, want forged's: thread truncation does not concern the overlay", d.Comments)
 	}
 }
 

@@ -3,6 +3,7 @@ package ui
 import (
 	"maps"
 	"slices"
+	"sync"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -18,6 +19,33 @@ const watchBackstop = 10 * time.Minute
 // watchStateWindow is how long a state.changed list refresh absorbs further
 // state events before one more refresh may run.
 const watchStateWindow = 2 * time.Second
+
+// watchRetryDelay spaces the retry of an event-triggered read that failed;
+// watchMaxFails consecutive failures on one ref end the retries and leave that
+// ref to the timer.
+const (
+	watchRetryDelay = 15 * time.Second
+	watchMaxFails   = 3
+)
+
+// watchState is the part of the watch wiring the model's value copies and the
+// SetRefs commands share.
+type watchState struct {
+	mu      sync.Mutex
+	applied uint64
+}
+
+// setRefs applies refs unless a newer set already went through: commands run
+// on their own goroutines and may land out of order.
+func (s *watchState) setRefs(src gh.WatchSource, seq uint64, refs []gh.PRRef) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if seq < s.applied {
+		return
+	}
+	s.applied = seq
+	src.SetRefs(refs)
+}
 
 // watchRead is the read an event asks for. A PR read covers checks too, so it
 // outranks a checks read when both are asked for in one burst.
@@ -54,8 +82,10 @@ func (m *Model) syncWatchCmd() tea.Cmd {
 	if want := m.watchSet(); !maps.Equal(want, m.watchRefs) {
 		m.watchRefs = want
 		refs := slices.Collect(maps.Keys(want))
+		m.watchSeq++
+		seq, st := m.watchSeq, m.watch
 		cmds = append(cmds, func() tea.Msg {
-			src.SetRefs(refs)
+			st.setRefs(src, seq, refs)
 			return nil
 		})
 	}
@@ -70,6 +100,12 @@ func (m *Model) syncWatchCmd() tea.Cmd {
 		})
 	}
 	return tea.Batch(cmds...)
+}
+
+// cascadeWaitsOn reports whether a live cascade run is waiting on ref.
+func (m Model) cascadeWaitsOn(ref gh.PRRef) bool {
+	r := m.cascade
+	return r != nil && r.step == cascadeProbe && r.plan.chains[r.chain][r.link].pr.Ref() == ref
 }
 
 func (m Model) onBoard(ref gh.PRRef) bool {
@@ -115,7 +151,7 @@ func (m *Model) handleWatchEvent(ev gh.WatchEvent) tea.Cmd {
 			cmds = append(cmds, m.restartPoll())
 		}
 	default:
-		if !m.onBoard(ev.Ref) {
+		if !m.onBoard(ev.Ref) && !m.cascadeWaitsOn(ev.Ref) {
 			break
 		}
 		cmds = append(cmds, m.watchRefEvent(ev))
@@ -128,11 +164,14 @@ func (m *Model) watchRefEvent(ev gh.WatchEvent) tea.Cmd {
 	if ev.Type == gh.WatchResync {
 		delete(m.uncovered, ev.Ref)
 	}
-	if r := m.cascade; r != nil && r.step == cascadeProbe && r.plan.chains[r.chain][r.link].pr.Ref() == ev.Ref {
+	if m.cascadeWaitsOn(ev.Ref) {
 		switch ev.Type {
 		case string(forge.EventHeadChanged), string(forge.EventMergeableChanged), string(forge.EventStateChanged), gh.WatchResync:
 			cmds = append(cmds, m.cascadeProbeNow())
 		}
+	}
+	if !m.onBoard(ev.Ref) { // the board switched under the run: no row to read
+		return tea.Batch(cmds...)
 	}
 	switch ev.Type {
 	case string(forge.EventChecksStarted), string(forge.EventChecksCompleted), gh.WatchResync:
@@ -140,7 +179,9 @@ func (m *Model) watchRefEvent(ev gh.WatchEvent) tea.Cmd {
 	case string(forge.EventHeadChanged), string(forge.EventMergeableChanged), string(forge.EventReviewDecisionChanged):
 		cmds = append(cmds, m.startWatchRead(ev.Ref, readPR))
 	case string(forge.EventStateChanged):
-		cmds = append(cmds, m.startStateRefresh())
+		// The list read may be served from cache with the row still OPEN, so
+		// the PR itself is read at max age 0 as well.
+		cmds = append(cmds, m.startStateRefresh(), m.startWatchRead(ev.Ref, readPR))
 	}
 	return tea.Batch(cmds...)
 }
@@ -211,6 +252,7 @@ func (m *Model) applyRollups(ps *PRSection, apply func()) tea.Cmd {
 			m.settling[r] = true
 		}
 	}
+	m.rowGen++ // rowKey omits CI state, review decision and title
 	m.repaintActive()
 	return m.batchDetailCmd(settled)
 }
@@ -228,23 +270,52 @@ func (m *Model) applyWatchChecks(ps *PRSection, checks map[gh.PRRef][]gh.Check) 
 	}
 }
 
+// watchReadFailed reports a failed event-triggered read and queues one retry,
+// until the ref has failed watchMaxFails times in a row: then the timer takes
+// over, which the uncovered mark tells checksPollDelay.
+func (m *Model) watchReadFailed(ref gh.PRRef, kind watchRead, label string, err error) tea.Cmd {
+	hint := m.hint(label + err.Error())
+	m.watchFails[ref]++
+	if m.watchFails[ref] < watchMaxFails {
+		return tea.Batch(hint, tea.Tick(watchRetryDelay, func(time.Time) tea.Msg { return watchRetryMsg{ref: ref, kind: kind} }))
+	}
+	delete(m.watchFails, ref)
+	m.uncovered[ref] = true
+	if m.watchLive {
+		return tea.Batch(hint, m.restartPoll())
+	}
+	return hint
+}
+
 func (m *Model) handleWatchChecks(msg watchChecksMsg) tea.Cmd {
 	next := m.finishWatchRead(msg.ref)
 	ps, ok := m.section.(*PRSection)
-	if !ok || msg.err != nil {
+	if !ok {
 		return next
 	}
+	if msg.err != nil {
+		return tea.Batch(m.watchReadFailed(msg.ref, readChecks, "Checks: ", msg.err), next)
+	}
+	delete(m.watchFails, msg.ref)
 	return tea.Batch(m.applyRollups(ps, func() { m.applyWatchChecks(ps, msg.checks) }), next)
 }
 
 func (m *Model) handlePRRefreshed(msg prRefreshedMsg) tea.Cmd {
 	next := m.finishWatchRead(msg.ref)
 	ps, ok := m.section.(*PRSection)
-	if !ok || msg.err != nil {
+	if !ok {
 		return next
 	}
+	if msg.err != nil {
+		return tea.Batch(m.watchReadFailed(msg.ref, readPR, "PR refresh: ", msg.err), next)
+	}
+	delete(m.watchFails, msg.ref)
 	pr := m.overlaySessionMerged(m.applyCIRerun(m.stampRepo([]gh.PR{msg.pr})))[0]
-	delete(m.fresh, msg.ref) // the head or review state moved under the cached detail
+	delete(m.fresh, msg.ref)            // the head or review state moved under the cached detail
+	if d, ok := m.detail[msg.ref]; ok { // mergeState prefers a resolved cached detail over the row
+		d.Mergeable, d.MergeStateStatus = pr.Mergeable, pr.MergeStateStatus
+		m.detail[msg.ref] = d
+	}
 	return tea.Batch(m.applyRollups(ps, func() { ps.ReplacePR(pr) }), next)
 }
 
