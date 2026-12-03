@@ -358,6 +358,7 @@ func (m *Model) runStackMerge(a action.Action, plan *stackMergePlan) tea.Cmd {
 	m.stackMerge = &stackMergeRun{id: m.stackRunID, plan: plan, stat: stat}
 	m.actionStatus = stat
 	m.invalidateLaunchCache(stat.refs...)
+	m.freezeMergeOrder(plan.refs()...)
 	m.clearSelection() // the run consumes the selection, exactly as runBulkNative does
 	id, src, stacks, target, queue := m.stackRunID, m.mutationSource, m.stackSource, plan.target, plan.mergeQueue
 	ref := gh.PRRef{Repo: plan.repo, Number: target}

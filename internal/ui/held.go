@@ -57,26 +57,16 @@ func (m *Model) overlaySessionMerged(prs []gh.PR) []gh.PR {
 func (m *Model) mergeHeldPRs(prev []gh.PR, prevCats map[gh.PRRef]string, fetched []gh.PR, cats map[gh.PRRef]string) []gh.PR {
 	boardState := strings.ToUpper(m.state)
 	have := make(map[gh.PRRef]bool, len(fetched))
-	out := append([]gh.PR{}, fetched...)
-	prevAt := make(map[gh.PRRef]gh.PR, len(prev))
-	for _, p := range prev {
-		prevAt[p.Ref()] = p
-	}
-	for n, p := range out {
+	for _, p := range fetched {
 		r := p.Ref()
 		have[r] = true
 		if _, merged := m.sessionMerged[r]; merged && p.State != boardState {
 			m.held[r] = p.State
-			// Keep the row's previous stack fields: the merge strips its own, and a
-			// row that left its stack would leave its unit's place with it.
-			if old, ok := prevAt[r]; ok {
-				old.State, old.MergedAt = p.State, p.MergedAt
-				out[n] = old
-			}
 		} else {
 			delete(m.held, r)
 		}
 	}
+	out := append([]gh.PR{}, fetched...)
 	for _, p := range prev {
 		r := p.Ref()
 		if have[r] {
