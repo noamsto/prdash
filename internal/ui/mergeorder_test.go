@@ -306,3 +306,66 @@ func TestExplicitRefreshDropsMergePins(t *testing.T) {
 		t.Fatalf("first row after ctrl+r = %s, want %s: pins must not outlive a requested refresh", got, want)
 	}
 }
+
+// TestScopedRefreshKeepsOtherReposPins: refreshing one repo's group header
+// must not release another repo's merge pins.
+func TestScopedRefreshKeepsOtherReposPins(t *testing.T) {
+	bump := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+	cross := []gh.PR{repoPR("c/d", 8, "zed", "2026-02-01"), repoPR("a/b", 5, "zed", "2026-01-01")}
+	m := paintMerge(t, nil, cross)
+	before := boardLayout(m)
+	m, done := dispatchMerge(t, m, gh.PRRef{Repo: "a/b", Number: 5})
+	m, _ = update(m, done)
+	m.paintSectionsScoped(nil, nil, nil, []gh.PR{
+		repoPR("c/d", 8, "zed", "2026-02-01"), func() gh.PR { p := repoPR("a/b", 5, "zed", "2026-01-01"); p.UpdatedAt = bump; return p }(),
+	}, "me", true, false, "c/d")
+	if got := boardLayout(m); !slices.Equal(got, before) {
+		t.Fatalf("after refreshing c/d alone:\n got %v\nwant %v", got, before)
+	}
+}
+
+// TestFrozenStackNeverOverridesLiveStack: a retargeted row the server still
+// reports in a stack keeps that live data, which cascade and stack merge plan
+// from.
+func TestFrozenStackNeverOverridesLiveStack(t *testing.T) {
+	open := []gh.PR{stackLayer(launchRepo, 4, 12, 2, "me", "2026-01-01"), stackLayer(launchRepo, 4, 9, 1, "me", "2026-01-01")}
+	m := paintMerge(t, open, nil)
+	m, done := dispatchMerge(t, m, gh.PRRef{Repo: launchRepo, Number: 9})
+	m, _ = update(m, done)
+	moved := stackLayer(launchRepo, 8, 12, 3, "me", "2026-01-01")
+	mergeable([]gh.PR{moved})
+	m, _ = update(m, sectionsFetchedMsg{state: "open", open: []gh.PR{moved}, crossOK: true})
+	got := m.section.(*PRSection).prAt(slices.Index(boardLayout(m), "owner/repo#12"))
+	if got.Stack == nil || got.Stack.Number != 8 || got.StackPosition != 3 {
+		t.Fatalf("#12 stack = %+v pos %d, want the live stack 8 at 3", got.Stack, got.StackPosition)
+	}
+}
+
+// TestSingleMergeFreezesOrderThroughWatchRefresh: the single-row merge path
+// pins the order before its settle, as the bulk path does.
+func TestSingleMergeFreezesOrderThroughWatchRefresh(t *testing.T) {
+	bump := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+	open := []gh.PR{stackLayer(launchRepo, 4, 12, 2, "me", "2026-01-01"), stackLayer(launchRepo, 4, 9, 1, "me", "2026-01-01")}
+	m := paintMerge(t, open, nil)
+	before := boardLayout(m)
+	base := gh.PRRef{Repo: launchRepo, Number: 9}
+	m = withCursorOn(t, m, base)
+	cmd, ok := m.singleNativeCmd(action.DefaultPRActions()["m"], m.section.VarsAt(m.cursor))
+	if !ok {
+		t.Fatal("single merge not dispatched")
+	}
+	done := driveBulk(t, cmd)
+	for _, p := range []gh.PR{stackLayer(launchRepo, 4, 12, 0, "me", "2026-01-01"), stackLayer(launchRepo, 4, 9, 0, "me", "2026-01-01")} {
+		p.Stack, p.UpdatedAt = nil, bump
+		mergeable([]gh.PR{p})
+		m, _ = update(m, prRefreshedMsg{ref: p.Ref(), pr: p})
+	}
+	m, _ = update(m, done)
+	rest := stackLayer(launchRepo, 4, 12, 0, "me", "2026-01-01")
+	rest.Stack, rest.UpdatedAt = nil, bump
+	mergeable([]gh.PR{rest})
+	m, _ = update(m, sectionsFetchedMsg{state: "open", open: []gh.PR{rest}, crossOK: true})
+	if got := boardLayout(m); !slices.Equal(got, before) {
+		t.Fatalf("after the watch refresh, settle and refetch:\n got %v\nwant %v", got, before)
+	}
+}

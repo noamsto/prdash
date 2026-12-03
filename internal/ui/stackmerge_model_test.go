@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -429,5 +430,31 @@ func TestConfirmPanelFitsLongStackQuestion(t *testing.T) {
 				t.Errorf("width %d: %s missing from the panel:\n%s", width, num, out)
 			}
 		}
+	}
+}
+
+// TestStackMergeFreezesOrderThroughWatchRefresh: the watch strips the stack
+// from the layers while the stack-merge run is still polling; the board must
+// not flip their bottom-up order.
+func TestStackMergeFreezesOrderThroughWatchRefresh(t *testing.T) {
+	m, fs, _, _ := promptedStackMerge(t)
+	fs.stackMergeResult = gh.StackMergeResult{Status: gh.StackMergeMerged}
+	before := boardLayout(m)
+
+	m, cmd := update(m, keyMsg("y"))
+	for _, n := range []int{141, 142} {
+		p := boardLayer(n, 0)
+		p.Repo, p.Stack, p.UpdatedAt = "owner/repo", nil, time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+		m, _ = update(m, prRefreshedMsg{ref: p.Ref(), pr: p})
+	}
+	m, cmd = update(m, head(t, cmd))
+	done, ok := cmd().(actionDoneMsg)
+	if !ok {
+		t.Fatal("a merged answer should settle")
+	}
+	m, _ = update(m, done)
+	m, _ = update(m, sectionsFetchedMsg{state: "open", crossOK: true})
+	if got := boardLayout(m); !slices.Equal(got, before) {
+		t.Fatalf("after the watch refresh, settle and refetch:\n got %v\nwant %v", got, before)
 	}
 }

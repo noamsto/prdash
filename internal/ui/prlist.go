@@ -663,9 +663,9 @@ func (m *Model) paintSectionsScoped(review, reviewed, open, cross []gh.PR, viewe
 		var prev []gh.PR
 		var prevCats map[gh.PRRef]string
 		if replace {
-			s.clearFrozen()
 			m.cursorPinnedTop = false
 			if onlyRepo != "" {
+				s.clearFrozenRepo(onlyRepo)
 				m.clearHeldRepo(onlyRepo)
 				prevCats = map[gh.PRRef]string{}
 				for _, p := range s.prs {
@@ -675,6 +675,7 @@ func (m *Model) paintSectionsScoped(review, reviewed, open, cross []gh.PR, viewe
 					}
 				}
 			} else {
+				s.clearFrozen()
 				m.clearHeld()
 			}
 			if launch {

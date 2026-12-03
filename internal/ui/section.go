@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"iter"
+	"maps"
 	"math"
 	"slices"
 	"strconv"
@@ -634,7 +635,16 @@ func (s *PRSection) clearFrozen() {
 	clear(s.frozenStacks)
 }
 
-// applyFrozen restores the pinned stack placement on incoming rows.
+// clearFrozenRepo drops the pins of one repo's rows, for a refresh of that
+// repo alone.
+func (s *PRSection) clearFrozenRepo(repo string) {
+	maps.DeleteFunc(s.orderKeys, func(r gh.PRRef, _ time.Time) bool { return strings.EqualFold(r.Repo, repo) })
+	maps.DeleteFunc(s.frozenStacks, func(r gh.PRRef, _ frozenStack) bool { return strings.EqualFold(r.Repo, repo) })
+}
+
+// applyFrozen restores the pinned stack placement on incoming rows the merge
+// stripped. A row the server still reports in a stack keeps its live data:
+// stack actions (cascade, stack merge) plan from it.
 func (s *PRSection) applyFrozen(prs []gh.PR) {
 	for i := range prs {
 		s.applyFrozenTo(&prs[i])
@@ -642,7 +652,7 @@ func (s *PRSection) applyFrozen(prs []gh.PR) {
 }
 
 func (s *PRSection) applyFrozenTo(p *gh.PR) {
-	if f, ok := s.frozenStacks[p.Ref()]; ok {
+	if f, ok := s.frozenStacks[p.Ref()]; ok && p.Stack == nil {
 		st := f.stack
 		p.Stack, p.StackPosition = &st, f.pos
 	}
