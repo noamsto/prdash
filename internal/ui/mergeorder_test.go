@@ -369,3 +369,36 @@ func TestSingleMergeFreezesOrderThroughWatchRefresh(t *testing.T) {
 		t.Fatalf("after the watch refresh, settle and refetch:\n got %v\nwant %v", got, before)
 	}
 }
+
+// TestMergeKeepsStackOrderAfterRenumberedSettle: once GitHub settles the stack
+// it re-lists the remaining layers renumbered under the same stack, while the
+// merged base is held with its old position. The unit keeps its order and
+// every row keeps its live server data.
+func TestMergeKeepsStackOrderAfterRenumberedSettle(t *testing.T) {
+	layer := func(n, pos, size int) gh.PR {
+		p := stackLayer(launchRepo, 4, n, pos, "me", "2026-01-01")
+		p.Stack.Size = size
+		return p
+	}
+	m := paintMerge(t, []gh.PR{layer(15, 3, 3), layer(12, 2, 3), layer(9, 1, 3)}, nil)
+	before := boardLayout(m)
+	base := gh.PRRef{Repo: launchRepo, Number: 9}
+
+	m, done := dispatchMerge(t, m, base)
+	m, _ = update(m, done)
+	settled := []gh.PR{layer(15, 2, 2), layer(12, 1, 2)}
+	mergeable(settled)
+	m, _ = update(m, sectionsFetchedMsg{state: "open", open: settled, crossOK: true})
+	if got := boardLayout(m); !slices.Equal(got, before) {
+		t.Fatalf("after the renumbered settle:\n got %v\nwant %v", got, before)
+	}
+	ps := m.section.(*PRSection)
+	for _, p := range ps.prs {
+		if p.Number == 12 && (p.Stack == nil || p.StackPosition != 1 || p.Stack.Size != 2) {
+			t.Fatalf("#12 = %+v pos %d, want the live server data (pos 1, size 2)", p.Stack, p.StackPosition)
+		}
+	}
+	if a, b := ps.unitLabelAt(slices.Index(before, "owner/repo#09")), ps.unitLabelAt(slices.Index(before, "owner/repo#12")); a != b {
+		t.Fatalf("stack split into units %q and %q", a, b)
+	}
+}
