@@ -207,3 +207,25 @@ func TestMergeKeepsLaunchStackOrder(t *testing.T) {
 		t.Fatalf("cursor on %v (ok=%v), want %v", ref, ok, base)
 	}
 }
+
+// TestMergeKeepsBoardOrderThroughWatchRefresh: forged's watch repaints single
+// rows (ReplacePR) with the merge's bumped, stack-stripped fields before the
+// full refetch lands.
+func TestMergeKeepsBoardOrderThroughWatchRefresh(t *testing.T) {
+	bump := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+	base := gh.PRRef{Repo: "c/d", Number: 9}
+	m := withCursorOn(t, paintMergeOrder(t), base)
+	before := boardLayout(m)
+	_, _, cross := mergeOrderFixture()
+	m, _ = update(m, actionDoneMsg{merged: []gh.PR{cross[1]}})
+	for _, p := range cross[:2] {
+		p.Stack, p.StackPosition, p.UpdatedAt = nil, 0, bump
+		m, _ = update(m, prRefreshedMsg{ref: p.Ref(), pr: p})
+	}
+	if got := boardLayout(m); !slices.Equal(got, before) {
+		t.Fatalf("after the watch refresh:\n got %v\nwant %v", got, before)
+	}
+	if ref, ok := m.cursorRef(); !ok || ref != base {
+		t.Fatalf("cursor on %v (ok=%v), want %v", ref, ok, base)
+	}
+}
