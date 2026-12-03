@@ -520,6 +520,7 @@ func (m *Model) markSessionMerged(merged []gh.PR) {
 	for _, p := range merged {
 		m.sessionMerged[p.Ref()] = landed
 		if isPR {
+			ps.freezeOrderKeys(p.Ref())
 			ps.updatePR(p.Ref(), func(pr *gh.PR) {
 				pr.State, pr.MergedAt = "MERGED", landed
 			})
