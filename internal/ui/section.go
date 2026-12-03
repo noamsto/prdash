@@ -629,7 +629,10 @@ func (s *PRSection) freezeOrderKeys(refs ...gh.PRRef) {
 }
 
 // clearFrozen drops every pin: an explicit refresh may re-sort.
-func (s *PRSection) clearFrozen() { s.orderKeys, s.frozenStacks = nil, nil }
+func (s *PRSection) clearFrozen() {
+	clear(s.orderKeys)
+	clear(s.frozenStacks)
+}
 
 // applyFrozen restores the pinned stack placement on incoming rows.
 func (s *PRSection) applyFrozen(prs []gh.PR) {
@@ -811,7 +814,10 @@ func (s *PRSection) setShownStacks(shown []int) {
 	}
 	for _, members := range byStack {
 		root := s.prs[members[0]]
-		missing := root.Stack.Size - len(members)
+		missing := 0
+		if root.Stack != nil {
+			missing = root.Stack.Size - len(members)
+		}
 		for n, i := range members {
 			p := s.prs[i]
 			r := p.Ref()

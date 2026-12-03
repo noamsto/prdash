@@ -298,7 +298,11 @@ func TestExplicitRefreshDropsMergePins(t *testing.T) {
 	fresh := []gh.PR{repoPR("c/d", 8, "zed", "2026-02-01"), repoPR("a/b", 5, "zed", "2026-09-01")}
 	mergeable(fresh)
 	m.paintSections(nil, nil, nil, fresh, "me", true, false)
-	if got, want := boardLayout(m)[0], "a/b#05"; got != want {
+	layout := boardLayout(m)
+	if len(layout) == 0 {
+		t.Fatal("board is empty after the refresh")
+	}
+	if got, want := layout[0], "a/b#05"; got != want {
 		t.Fatalf("first row after ctrl+r = %s, want %s: pins must not outlive a requested refresh", got, want)
 	}
 }
