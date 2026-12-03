@@ -468,6 +468,9 @@ func (m *Model) singleNativeCmd(a action.Action, v action.Vars) (tea.Cmd, bool) 
 	m.actionStatus.refresh = a.Refresh
 	m.actionStatus.refs = []gh.PRRef{p.Ref()}
 	merge := a.Command.Native == "merge-squash"
+	if merge {
+		m.freezeMergeOrder(p.Ref())
+	}
 	if a.Refresh {
 		m.invalidateLaunchCache(p.Ref())
 	}
@@ -993,6 +996,9 @@ func (m *Model) runBulkNative(a action.Action) tea.Cmd {
 			return clearStatusCmd(m.actionStatus)
 		}
 		return nil
+	}
+	for r := range merging {
+		m.freezeMergeOrder(r)
 	}
 	n := len(calls)
 	if a.Command.Native == "open-issue" {

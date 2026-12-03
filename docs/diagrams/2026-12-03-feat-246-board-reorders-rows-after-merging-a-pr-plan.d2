@@ -1,0 +1,14 @@
+direction: down
+merge: "merge (actions.go, stackmerge.go)"
+freeze: "freezeMergeOrder → PRSection.freezeOrderKeys (new)" {style.stroke: green}
+pins: "orderKeys + frozenStacks pins (new)" {style.stroke: green}
+refetch: "refetch / forged watch → SetPRs / SetCategorized / ReplacePR"
+apply: "applyFrozen restores stack placement (new)" {style.stroke: green}
+groups: "latestUpdate reads pins; rank breaks ties (changed)" {style.stroke: orange}
+clear: "clearFrozen on replace (ctrl+r) (new)" {style.stroke: green}
+merge -> freeze: "at dispatch"
+freeze -> pins
+refetch -> apply
+pins -> apply
+pins -> groups
+clear -> pins: "drops"

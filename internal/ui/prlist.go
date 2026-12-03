@@ -508,6 +508,15 @@ func hasCheckStartedAfter(p gh.PR, t time.Time) bool {
 // whose rows can carry the commented-by-me marker.
 func (m Model) openPRBoard() bool { return m.mode == "pr" && m.state == "open" }
 
+// freezeMergeOrder pins the board order around refs about to be merged. A merge
+// bumps UpdatedAt and strips the stack fields of the merged row and its
+// stack-mates, and the watch can deliver that before the merge settles.
+func (m *Model) freezeMergeOrder(refs ...gh.PRRef) {
+	if ps, ok := m.section.(*PRSection); ok {
+		ps.freezeOrderKeys(refs...)
+	}
+}
+
 // markSessionMerged records each PR whose merge call succeeded and patches its
 // row merged before any refetch. Not gated on the action's error: a partial
 // batch still landed some merges.
@@ -556,6 +565,7 @@ func (m *Model) paintPRs(prs []gh.PR, replace bool) {
 	if s, ok := m.section.(*PRSection); ok {
 		var prev []gh.PR
 		if replace {
+			s.clearFrozen()
 			m.clearHeld()
 			m.cursorPinnedTop = false
 		} else {
@@ -655,6 +665,7 @@ func (m *Model) paintSectionsScoped(review, reviewed, open, cross []gh.PR, viewe
 		if replace {
 			m.cursorPinnedTop = false
 			if onlyRepo != "" {
+				s.clearFrozenRepo(onlyRepo)
 				m.clearHeldRepo(onlyRepo)
 				prevCats = map[gh.PRRef]string{}
 				for _, p := range s.prs {
@@ -664,6 +675,7 @@ func (m *Model) paintSectionsScoped(review, reviewed, open, cross []gh.PR, viewe
 					}
 				}
 			} else {
+				s.clearFrozen()
 				m.clearHeld()
 			}
 			if launch {

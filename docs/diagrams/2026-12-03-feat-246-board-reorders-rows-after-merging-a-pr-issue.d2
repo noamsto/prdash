@@ -1,0 +1,13 @@
+direction: down
+merge: "merge (actions.go runBulkNative)"
+done: "actionDoneMsg → markSessionMerged (prlist.go)"
+refetch: "refetch / forged watch → SetCategorized (section.go)"
+groups: "setShownRepoGroups orders non-launch groups + units by latestUpdate"
+units: "stackUnits keys on live Stack / StackPosition"
+bump: "server bumps UpdatedAt, strips Stack on merged row + stack-mates" {style.stroke: red}
+merge -> bump
+merge -> done
+bump -> refetch
+done -> refetch
+refetch -> groups: "moved key" {style.stroke: red}
+refetch -> units: "split stack" {style.stroke: red}

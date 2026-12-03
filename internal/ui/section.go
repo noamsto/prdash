@@ -3,6 +3,8 @@ package ui
 import (
 	"fmt"
 	"iter"
+	"maps"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -85,11 +87,29 @@ type PRSection struct {
 	groupRepos   []string         // repo per group, in display order
 	groupRows    map[string][]int // repo → prs indices its group shows, or would show unfolded
 
+	// orderKeys freezes the recency that orders other repos' groups and stack
+	// units for rows a merge touched: the merge bumps UpdatedAt on the merged PR
+	// and on its retargeted stack-mates, which would reorder the board under the
+	// cursor. rank is the previous layout, the tie-break that keeps equal keys
+	// where they were.
+	orderKeys    map[gh.PRRef]time.Time
+	frozenStacks map[gh.PRRef]frozenStack
+	rank         map[gh.PRRef]int
+
 	// Stack rendering is derived from the current shown set: an open board can
 	// be missing merged links, so the lowest visible position is its root.
 	stackRoots   map[gh.PRRef]int // PR → lowest visible PR number in its stack (same repo)
 	stackTrees   map[gh.PRRef]string
 	stackMissing map[gh.PRRef]string
+}
+
+// frozenStack is the stack placement a row keeps in the layout after a merge:
+// the merge renumbers or strips the links it retargets, which would split their
+// unit and flip its bottom-up order. Row data stays live; only placement reads
+// the pin.
+type frozenStack struct {
+	key string
+	pos int
 }
 
 func NewPRSection(filter string) *PRSection { return &PRSection{filter: filter} }
@@ -144,7 +164,7 @@ func (s *PRSection) groupLabel(i int) string {
 // one.
 func (s *PRSection) unitLabel(i int) string {
 	p := s.prAt(i)
-	if k, ok := stackKey(p); ok {
+	if k, _, ok := s.placement(p); ok {
 		return "stack:" + k
 	}
 	if s.isFoldStop(i) || s.otherRepo(i) {
@@ -477,7 +497,7 @@ func (s *PRSection) rendersHeaders(idx []int) bool {
 
 // orderUnits lays out idx as one unpartitioned board.
 func (s *PRSection) orderUnits(idx []int) []int {
-	units := stackUnits(s.prs, idx)
+	units := s.stackUnits(idx)
 	switch {
 	case !s.rendersHeaders(idx):
 		return flattenUnits(units)
@@ -501,7 +521,10 @@ func (s *PRSection) setShownRepoGroups(idx []int) {
 		s.groupRows[r] = append(s.groupRows[r], i)
 	}
 	slices.SortStableFunc(s.groupRepos[1:], func(a, b string) int {
-		if c := latestUpdate(s.prs, s.groupRows[b]).Compare(latestUpdate(s.prs, s.groupRows[a])); c != 0 {
+		if c := s.latestUpdate(s.groupRows[b]).Compare(s.latestUpdate(s.groupRows[a])); c != 0 {
+			return c
+		}
+		if c := s.minRank(s.groupRows[a]) - s.minRank(s.groupRows[b]); c != 0 {
 			return c
 		}
 		return strings.Compare(a, b)
@@ -516,9 +539,12 @@ func (s *PRSection) setShownRepoGroups(idx []int) {
 		case repo == s.launch:
 			shown = append(shown, s.orderUnits(rows)...)
 		default:
-			units := stackUnits(s.prs, rows)
+			units := s.stackUnits(rows)
 			slices.SortStableFunc(units, func(a, b []int) int {
-				return latestUpdate(s.prs, b).Compare(latestUpdate(s.prs, a))
+				if c := s.latestUpdate(b).Compare(s.latestUpdate(a)); c != 0 {
+					return c
+				}
+				return s.minRank(a) - s.minRank(b)
 			})
 			shown = append(shown, flattenUnits(units)...)
 		}
@@ -527,14 +553,99 @@ func (s *PRSection) setShownRepoGroups(idx []int) {
 	s.setShownStacks(shown)
 }
 
-func latestUpdate(prs []gh.PR, idx []int) time.Time {
+func (s *PRSection) latestUpdate(idx []int) time.Time {
 	var t time.Time
 	for _, i := range idx {
-		if prs[i].UpdatedAt.After(t) {
-			t = prs[i].UpdatedAt
+		k, ok := s.orderKeys[s.prs[i].Ref()]
+		if !ok {
+			k = s.prs[i].UpdatedAt
+		}
+		if k.After(t) {
+			t = k
 		}
 	}
 	return t
+}
+
+// minRank is the earliest position idx's rows held in the previous layout;
+// rows it never showed sort last.
+func (s *PRSection) minRank(idx []int) int {
+	r := math.MaxInt
+	for _, i := range idx {
+		if n, ok := s.rank[s.prs[i].Ref()]; ok {
+			r = min(r, n)
+		}
+	}
+	return r
+}
+
+// freezeOrderKeys pins the recency key and stack placement of each ref and its
+// stack-mates, so the merge's own UpdatedAt bumps and stack stripping cannot
+// move their group or unit. Called when the merge is dispatched: a watch
+// refresh can land before the merge settles. Pins last until clearFrozen.
+func (s *PRSection) freezeOrderKeys(refs ...gh.PRRef) {
+	var unit []int
+	seen := map[int]bool{}
+	add := func(i int) {
+		if !seen[i] {
+			seen[i] = true
+			unit = append(unit, i)
+		}
+	}
+	for _, r := range refs {
+		for i, p := range s.prs {
+			if p.Ref() != r {
+				continue
+			}
+			add(i)
+			if k, ok := stackKey(p); ok {
+				for j, q := range s.prs {
+					if k2, ok := stackKey(q); ok && k2 == k {
+						add(j)
+					}
+				}
+			}
+		}
+	}
+	if len(unit) == 0 {
+		return
+	}
+	if s.orderKeys == nil {
+		s.orderKeys, s.frozenStacks = map[gh.PRRef]time.Time{}, map[gh.PRRef]frozenStack{}
+	}
+	for _, i := range unit {
+		p := s.prs[i]
+		if _, done := s.orderKeys[p.Ref()]; done {
+			continue
+		}
+		s.orderKeys[p.Ref()] = s.latestUpdate(unit)
+		if k, ok := stackKey(p); ok {
+			s.frozenStacks[p.Ref()] = frozenStack{k, p.StackPosition}
+		}
+	}
+}
+
+// clearFrozen drops every pin: an explicit refresh may re-sort.
+func (s *PRSection) clearFrozen() {
+	clear(s.orderKeys)
+	clear(s.frozenStacks)
+}
+
+// clearFrozenRepo drops the pins of one repo's rows, for a refresh of that
+// repo alone.
+func (s *PRSection) clearFrozenRepo(repo string) {
+	maps.DeleteFunc(s.orderKeys, func(r gh.PRRef, _ time.Time) bool { return strings.EqualFold(r.Repo, repo) })
+	maps.DeleteFunc(s.frozenStacks, func(r gh.PRRef, _ frozenStack) bool { return strings.EqualFold(r.Repo, repo) })
+}
+
+// placement is the stack and position p is laid out under: its pin when a
+// merge froze it, else its live data.
+func (s *PRSection) placement(p gh.PR) (key string, pos int, ok bool) {
+	if f, pinned := s.frozenStacks[p.Ref()]; pinned {
+		return f.key, f.pos, true
+	}
+	key, ok = stackKey(p)
+	return key, p.StackPosition, ok
 }
 
 // expandStackMembers keeps a fuzzy hit from making its chain look shorter than
@@ -567,12 +678,13 @@ func expandStackMembers(prs []gh.PR, idx []int) []int {
 // stackUnits keeps every visible stack contiguous and positions its members
 // bottom-up. Its first occurrence in idx determines where the stack unit sits
 // among ordinary PRs.
-func stackUnits(prs []gh.PR, idx []int) [][]int {
+func (s *PRSection) stackUnits(idx []int) [][]int {
+	prs := s.prs
 	byStack := map[string][]int{}
 	units := make([][]int, 0, len(idx))
 	seen := map[string]bool{}
 	for _, i := range idx {
-		k, ok := stackKey(prs[i])
+		k, _, ok := s.placement(prs[i])
 		if !ok {
 			units = append(units, []int{i})
 			continue
@@ -580,14 +692,16 @@ func stackUnits(prs []gh.PR, idx []int) [][]int {
 		byStack[k] = append(byStack[k], i)
 	}
 	for _, i := range idx {
-		k, ok := stackKey(prs[i])
+		k, _, ok := s.placement(prs[i])
 		if !ok || seen[k] {
 			continue
 		}
 		seen[k] = true
 		members := byStack[k]
 		slices.SortStableFunc(members, func(a, b int) int {
-			return prs[a].StackPosition - prs[b].StackPosition
+			_, pa, _ := s.placement(prs[a])
+			_, pb, _ := s.placement(prs[b])
+			return pa - pb
 		})
 		units = append(units, members)
 	}
@@ -683,6 +797,12 @@ func groupStackUnits(prs []gh.PR, units [][]int, cats map[gh.PRRef]string, order
 
 func (s *PRSection) setShownStacks(shown []int) {
 	s.shown = shown
+	s.rank = make(map[gh.PRRef]int, len(shown))
+	for n, i := range shown {
+		if i >= 0 {
+			s.rank[s.prs[i].Ref()] = n
+		}
+	}
 	s.stackRoots = map[gh.PRRef]int{}
 	s.stackTrees = map[gh.PRRef]string{}
 	s.stackMissing = map[gh.PRRef]string{}
@@ -691,13 +811,16 @@ func (s *PRSection) setShownStacks(shown []int) {
 		if i < 0 {
 			continue
 		}
-		if k, ok := stackKey(s.prs[i]); ok {
+		if k, _, ok := s.placement(s.prs[i]); ok {
 			byStack[k] = append(byStack[k], i)
 		}
 	}
 	for _, members := range byStack {
 		root := s.prs[members[0]]
-		missing := root.Stack.Size - len(members)
+		missing := 0
+		if root.Stack != nil {
+			missing = root.Stack.Size - len(members)
+		}
 		for n, i := range members {
 			p := s.prs[i]
 			r := p.Ref()
