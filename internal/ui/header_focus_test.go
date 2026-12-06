@@ -399,14 +399,14 @@ func TestHeaderBlocksExpandedTabKeys(t *testing.T) {
 }
 
 func TestHeaderEnterSwitchesRepoSession(t *testing.T) {
-	t.Run("enter on another repo's header hands off wt -C <checkout> switch ^", func(t *testing.T) {
-		m, handoff, checkout := headerFocusModel(t)
+	t.Run("enter on another repo's header hands off og focus <repo>", func(t *testing.T) {
+		m, handoff, _ := headerFocusModel(t)
 		m = focusHeader(t, m, "c/d")
 		_, cmd := update(m, tea.KeyPressMsg{Code: tea.KeyEnter})
 		if _, quit := cmd().(tea.QuitMsg); !quit {
 			t.Fatal("enter on a header did not quit for the handoff")
 		}
-		want := []string{"wt", "-C", checkout, "switch", "^"}
+		want := []string{"og", "focus", "c/d"}
 		if got := handoffLines(t, handoff); len(got) != 1 || !slices.Equal(got[0], want) {
 			t.Fatalf("handoff = %v, want [%v]", got, want)
 		}
@@ -419,21 +419,21 @@ func TestHeaderEnterSwitchesRepoSession(t *testing.T) {
 		if _, quit := cmd().(tea.QuitMsg); !quit {
 			t.Fatal("enter on the launch header did not quit for the handoff")
 		}
-		want := []string{"wt", "switch", "^"}
+		want := []string{"og", "focus", launchRepo}
 		if got := handoffLines(t, handoff); len(got) != 1 || !slices.Equal(got[0], want) {
 			t.Fatalf("handoff = %v, want [%v]", got, want)
 		}
 	})
 
 	t.Run("with no handoff file the switch lands in PendingExec", func(t *testing.T) {
-		m, handoff, checkout := headerFocusModel(t)
+		m, handoff, _ := headerFocusModel(t)
 		t.Setenv("PRDASH_ACTION_FILE", "")
 		m = focusHeader(t, m, "c/d")
 		m, cmd := update(m, tea.KeyPressMsg{Code: tea.KeyEnter})
 		if _, quit := cmd().(tea.QuitMsg); !quit {
 			t.Fatal("enter on a header did not quit")
 		}
-		want := []string{"wt", "-C", checkout, "switch", "^"}
+		want := []string{"og", "focus", "c/d"}
 		if got := m.PendingExec(); len(got) != 1 || !slices.Equal(got[0], want) {
 			t.Errorf("PendingExec = %v, want [%v]", got, want)
 		}
@@ -468,7 +468,7 @@ func TestHeaderEnterSwitchesRepoSession(t *testing.T) {
 		}
 		got := remoteEntries(t, handoff)
 		if len(got) != 1 || got[0].Repo != "a/b" || got[0].Kind != "repo" || got[0].Target != "^" ||
-			got[0].PR != 0 || strings.Join(got[0].Args, " ") != "switch ^" || got[0].Key != "enter" {
+			got[0].PR != 0 || strings.Join(got[0].Args, " ") != "focus a/b" || got[0].Key != "enter" {
 			t.Errorf("entries = %+v", got)
 		}
 	})

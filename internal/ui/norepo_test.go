@@ -377,7 +377,7 @@ func TestNoRepoActionTargetsRowRepo(t *testing.T) {
 	if gotRepo != "other/x" {
 		t.Errorf("checkout resolved for %q, want other/x", gotRepo)
 	}
-	want := []string{"wt", "-C", checkout, "switch", "pr:7"}
+	want := []string{"og", "focus", "other/x", "pr:7"}
 	if got := handoffLines(t, handoff); len(got) != 1 || !slices.Equal(got[0], want) {
 		t.Errorf("handoff = %v, want [%v]", got, want)
 	}

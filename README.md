@@ -187,8 +187,10 @@ changes.
 the tmux window can switch. prdash supports two modes:
 
 - **Standalone** — with no orchestrator, prdash exits the alt-screen and runs the
-  command itself (`wt switch <branch>`, or `wt switch pr:N` when the branch isn't
-  fetched locally or the PR comes from a fork), so the worktree opens directly.
+  command itself. `enter` runs `og focus <repo> <ref>`, which brings a PR's
+  running worker or open window into view and otherwise opens its worktree
+  (`ref` is the branch, or `pr:N` when the branch isn't fetched locally or the PR
+  comes from a fork); a repo header runs `og focus <repo>`.
 - **Orchestrated** — when `PRDASH_ACTION_FILE` is set, prdash appends one line
   per chosen action to that file and quits; a wrapper (e.g. a tmux popup binding)
   reads the file and runs or forwards each entry.
@@ -211,14 +213,13 @@ and the JSON is one of two shapes, told apart by its first byte:
   |-------|---------|
   | `repo` | `owner/name` of the row |
   | `kind` | `pr`, `issue` or `repo` |
-  | `target` | what `wt switch` should open: the head branch, `pr:N` for fork PRs, the derived branch for issues, `^` (worktrunk's default-branch shortcut) for repo headers |
+  | `target` | the ref `og focus` takes (the head branch, `pr:N` for fork PRs, the derived branch for issues), or `^` (worktrunk's default-branch shortcut) for repo headers |
   | `pr` | PR number (PR rows only); the head branch may not be fetched on the far side, so a consumer can fall back to `pr:<pr>` |
-  | `args` | the `wt` arguments without the leading `wt` and any `-C <dir>`, e.g. `["switch","-c","feat/x"]` for issues |
+  | `args` | the argv after its program name: `["focus","<repo>","<ref>"]` for PR rows, `["focus","<repo>"]` for repo headers, and `["switch","-c","feat/x"]` for issues |
   | `key` | the action key, same as the line prefix |
 
   A repo group header with no local checkout also writes a path-free entry, of
-  the exact shape `{"repo":"owner/name","kind":"repo","target":"^","args":["switch","^"],"key":"enter"}`.
-  A consumer that predates the `repo` kind rejects it.
+  the exact shape `{"repo":"owner/name","kind":"repo","target":"^","args":["focus","owner/name"],"key":"enter"}`.
 
   Compare `repo` case-insensitively (it is GitHub's spelling for PR rows and
   the `--repo` value as typed for issue rows). Run `args` as an argv; when
@@ -228,12 +229,11 @@ and the JSON is one of two shapes, told apart by its first byte:
   With `--repo` and a local checkout at a different path, the argv form is
   still written, carrying that local path.
 
-On another repo's PR, `enter` and `W` run `wt -C <checkout> switch …` in that
-repo's local checkout (see [Repo groups](#repo-groups)).
-
-`enter` on a repo group header sends that repo's main worktree rather than a PR
-branch: `["wt","switch","^"]`, or `["wt","-C","/path/to/checkout","switch","^"]`
-for another repo's checkout. With no local checkout, the header writes the
+`enter` on a PR row runs `og focus <repo> <ref>`, and on a repo group header
+`og focus <repo>`. `og` resolves `<repo>` from the host's project snapshot, so
+the repo must be checked out on the same host. `W` (bulk) still runs
+`wt -C <checkout> switch …` in the repo's local checkout (see
+[Repo groups](#repo-groups)). With no local checkout, a repo header writes the
 path-free `{...}` repo entry described above instead.
 
 ## Opening URLs

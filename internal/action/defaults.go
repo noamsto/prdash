@@ -2,12 +2,13 @@ package action
 
 func DefaultPRActions() map[string]Action {
 	return map[string]Action{
-		// SwitchRef, not Branch: it is the head branch when this clone can
-		// resolve it (the ~12ms path #31 wanted) and pr:{N} only when it can't
-		// — an unfetched branch, or a fork's head, which wt switch resolves
-		// against local refs and would fail outright. See gh.SwitchRef.
+		// og focus takes the work where it already is (a live worker, an open
+		// window on the worktree) and opens the worktree only otherwise. Its ref
+		// is SwitchRef, not Branch: the head branch when this clone can resolve
+		// it, pr:{N} only when it can't — an unfetched branch, or a fork's head.
+		// See gh.SwitchRef.
 		"enter": {Key: "enter", Label: "Open worktree",
-			Command:  Command{Argv: []string{"wt", "switch", "{{.SwitchRef}}"}},
+			Command:  Command{Argv: []string{"og", "focus", "{{.Repo}}", "{{.SwitchRef}}"}},
 			ExitsTUI: true, Scope: "single"},
 		"m": {Key: "m", Label: "Merge (squash)",
 			Command: Command{Native: "merge-squash"},

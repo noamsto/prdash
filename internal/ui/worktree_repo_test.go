@@ -117,43 +117,34 @@ func pressEnter(t *testing.T, m Model, idx int) (Model, tea.Cmd) {
 }
 
 func TestOtherRepoWorktree(t *testing.T) {
-	t.Run("enter on another repo's row switches inside its checkout", func(t *testing.T) {
+	t.Run("enter on another repo's row hands og focus its repo and ref", func(t *testing.T) {
 		checkout := t.TempDir()
 		m, handoff, calls := worktreeRepoModel(t, checkout, "OPEN")
-		m, cmd := pressEnter(t, m, repoRowIndex(t, m, "other/x", 2))
+		_, cmd := pressEnter(t, m, repoRowIndex(t, m, "other/x", 2))
 		if cmd == nil {
 			t.Fatal("enter returned no cmd")
 		}
-		_, _ = m.Update(firstBatchMsg(t, cmd))
-
-		if len(*calls) != 1 || (*calls)[0].dir != checkout || (*calls)[0].branch != "feat/b" {
-			t.Errorf("preflight calls = %+v, want one in %s for feat/b", *calls, checkout)
+		if len(*calls) != 0 {
+			t.Errorf("preflight calls = %+v, want none: og focus takes the worktree itself", *calls)
 		}
-		want := []string{"wt", "-C", checkout, "switch", "pr:2"}
+		want := []string{"og", "focus", "other/x", "pr:2"}
 		if got := handoffLines(t, handoff); len(got) != 1 || !slices.Equal(got[0], want) {
 			t.Errorf("handoff = %v, want [%v]", got, want)
 		}
 	})
 
-	t.Run("enter on a launch-repo row is unchanged", func(t *testing.T) {
+	t.Run("enter on a launch-repo row hands og focus its repo and ref", func(t *testing.T) {
 		m, handoff, calls := worktreeRepoModel(t, t.TempDir(), "OPEN")
-		dir := m.dir
-		m, cmd := pressEnter(t, m, repoRowIndex(t, m, "owner/repo", 1))
+		_, cmd := pressEnter(t, m, repoRowIndex(t, m, "owner/repo", 1))
 		if cmd == nil {
 			t.Fatal("enter returned no cmd")
 		}
-		u, _ := m.Update(firstBatchMsg(t, cmd))
-		m = u.(Model)
-
-		if len(*calls) != 1 || (*calls)[0].dir != dir {
-			t.Errorf("preflight calls = %+v, want one in %s", *calls, dir)
+		if len(*calls) != 0 {
+			t.Errorf("preflight calls = %+v, want none", *calls)
 		}
-		got := handoffLines(t, handoff)
-		if len(got) != 1 || len(got[0]) < 3 || !slices.Equal(got[0][:2], []string{"wt", "switch"}) {
-			t.Errorf("handoff = %v, want a plain `wt switch <ref>`", got)
-		}
-		if len(got) == 1 && slices.Contains(got[0], "-C") {
-			t.Errorf("launch-repo argv carries -C: %v", got[0])
+		want := []string{"og", "focus", "owner/repo", "pr:1"}
+		if got := handoffLines(t, handoff); len(got) != 1 || !slices.Equal(got[0], want) {
+			t.Errorf("handoff = %v, want [%v]", got, want)
 		}
 	})
 
