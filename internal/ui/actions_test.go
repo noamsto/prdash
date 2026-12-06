@@ -191,6 +191,21 @@ func TestRunActionSwitchCheckingGuardsAgainstDoubleDispatch(t *testing.T) {
 	}
 }
 
+// A user's own enter argv wins over the default og focus request: it is queued
+// as written, with no -C and no og rewrite.
+func TestCustomEnterArgvIsQueuedVerbatim(t *testing.T) {
+	t.Setenv("PRDASH_ACTION_FILE", "")
+	m := NewModel(t.TempDir(), "is:open", nil)
+	m.setPRs([]gh.PR{{Number: 7, HeadRefName: "feature"}})
+	a := action.Action{Key: "enter", Command: action.Command{Argv: []string{"code", "-n", "pr-7"}}, ExitsTUI: true}
+
+	m.runAction(a)
+	want := []string{"code", "-n", "pr-7"}
+	if got := m.PendingExec(); len(got) != 1 || !slices.Equal(got[0], want) {
+		t.Fatalf("queued %v, want [%v]", got, want)
+	}
+}
+
 func TestConfirmDefaultNoCancels(t *testing.T) {
 	m := NewModel("/repo", "is:open", nil)
 	a := action.Action{Key: "m", Confirm: true}

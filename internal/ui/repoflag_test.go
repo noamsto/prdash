@@ -59,9 +59,9 @@ func TestPathFreeEnterWritesRemoteEntry(t *testing.T) {
 		t.Errorf("preflight called: %+v", *calls)
 	}
 	got := remoteEntries(t, handoff)
-	want := action.HandoffEntry{Repo: "nope/y", Kind: "pr", Target: "feat/c", PR: 3, Args: []string{"switch", "feat/c"}, Key: "enter"}
+	want := action.HandoffEntry{Repo: "nope/y", Kind: "pr", Target: "feat/c", PR: 3, Args: []string{"focus", "nope/y", "feat/c"}, Key: "enter"}
 	if len(got) != 1 || got[0].Repo != want.Repo || got[0].Kind != want.Kind || got[0].Target != want.Target ||
-		got[0].PR != want.PR || strings.Join(got[0].Args, " ") != "switch feat/c" || got[0].Key != want.Key {
+		got[0].PR != want.PR || strings.Join(got[0].Args, " ") != "focus nope/y feat/c" || got[0].Key != want.Key {
 		t.Errorf("entries = %+v, want [%+v]", got, want)
 	}
 }
@@ -194,7 +194,7 @@ func TestPathFreeUnsafeHeadRefUsesPRRef(t *testing.T) {
 	m.renderList()
 	m, _ = pressEnter(t, m, 0)
 	got := remoteEntries(t, handoff)
-	if len(got) != 1 || got[0].Target != "pr:9" || strings.Join(got[0].Args, " ") != "switch pr:9" {
+	if len(got) != 1 || got[0].Target != "pr:9" || strings.Join(got[0].Args, " ") != "focus nope/y pr:9" {
 		t.Errorf("entries = %+v, want target pr:9", got)
 	}
 }
@@ -213,7 +213,7 @@ func TestPathFreeLaunchRepoPR(t *testing.T) {
 	}
 	got := remoteEntries(t, handoff)
 	if len(got) != 1 || got[0].Repo != "owner/name" || got[0].Kind != "pr" || got[0].PR != 8 ||
-		got[0].Target != "feat/l" || strings.Join(got[0].Args, " ") != "switch feat/l" || got[0].Key != "enter" {
+		got[0].Target != "feat/l" || strings.Join(got[0].Args, " ") != "focus owner/name feat/l" || got[0].Key != "enter" {
 		t.Errorf("entries = %+v", got)
 	}
 }

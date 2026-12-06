@@ -75,33 +75,32 @@ func otherRepoSwitchArgv(argv []string, dir string) []string {
 	return append([]string{"wt", "-C", dir}, argv[1:]...)
 }
 
-// defaultBranchShortcut is worktrunk's target for a repo's default branch, whose
-// worktree is the repo's main checkout — the session a repo header switches to.
+// defaultBranchShortcut is the target a repo header's path-free entry carries:
+// worktrunk's shortcut for the repo's default-branch worktree.
 const defaultBranchShortcut = "^"
 
-// switchRepoSession sends the shell to repo's own session: its default branch's
-// worktree, through the same exits-TUI handoff `enter` uses on a PR row. With no
-// local checkout on a path-free mirror it hands off a path-free repo entry for
-// the orchestrator to run where the checkout lives. It skips the row path's
-// pre-flight because a literal `^` is not a branch name the pre-flight can
-// resolve to a worktree path: it would answer "no collision" whatever the tree
-// looks like. worktrunk's own refusal is the guard, and it surfaces in the shell
-// after the board closes.
+// isFocusArgv reports whether argv is an `og focus` request. og resolves the
+// repo from the host's project snapshot, so the argv needs no -C and no pre-flight.
+func isFocusArgv(argv []string) bool {
+	return len(argv) >= 2 && argv[0] == "og" && argv[1] == "focus"
+}
+
+// switchRepoSession sends the shell to repo's own session through `og focus`,
+// the same exits-TUI handoff `enter` uses on a PR row. With no local checkout on
+// a path-free mirror it hands off the same request for the controlling host to
+// run. It has no pre-flight: og focus takes a live worker's window without
+// touching the worktree, and when it does switch, worktrunk's refusal surfaces
+// in the shell after the board closes.
 func (m *Model) switchRepoSession(repo string) tea.Cmd {
-	dir, err := m.checkoutDir(repo)
-	if err != nil {
+	if _, err := m.checkoutDir(repo); err != nil {
 		if !m.pathFreeHandoff(err) {
 			m.switchNotice = err.Error()
 			return nil
 		}
-		m.writeRemote([]action.HandoffEntry{{Repo: repo, Kind: "repo", Target: defaultBranchShortcut, Args: []string{"switch", defaultBranchShortcut}, Key: "enter"}})
+		m.writeRemote([]action.HandoffEntry{{Repo: repo, Kind: "repo", Target: defaultBranchShortcut, Args: []string{"focus", repo}, Key: "enter"}})
 		return tea.Quit
 	}
-	argv := []string{"wt", "switch", defaultBranchShortcut}
-	if dir != m.dir {
-		argv = otherRepoSwitchArgv(argv, dir)
-	}
-	m.queueExit("enter", argv)
+	m.queueExit("enter", []string{"og", "focus", repo})
 	return tea.Quit
 }
 
@@ -235,11 +234,16 @@ func (m *Model) remoteEntry(a action.Action, v action.Vars, i int, cerr error) (
 		v.SwitchRef = e.Target
 	}
 	argv, err := a.ExpandArgv(v)
-	if err != nil || !isWorktreeSwitch(argv) {
+	if err != nil {
 		return e, false
 	}
-	if argv[1] == "-C" {
-		argv = argv[2:]
+	if !isFocusArgv(argv) {
+		if !isWorktreeSwitch(argv) {
+			return e, false
+		}
+		if argv[1] == "-C" {
+			argv = argv[2:]
+		}
 	}
 	e.Args = argv[1:]
 	e.Target = argv[len(argv)-1]
@@ -345,6 +349,10 @@ func (m *Model) runAction(a action.Action) tea.Cmd {
 		if err != nil {
 			m.err = err
 			return nil
+		}
+		if isFocusArgv(argv) {
+			m.queueExit(a.Key, argv)
+			return tea.Quit
 		}
 		if dir != m.dir {
 			if !isWorktreeSwitch(argv) {

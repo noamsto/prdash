@@ -24,9 +24,10 @@ func AppendHandoff(path, key string, argv []string) error {
 	return cerr
 }
 
-// HandoffEntry is a worktree switch the orchestrator resolves itself because
-// this process has no local checkout of Repo. Args is the `wt` argv without the
-// leading "wt" and any -C <dir>; Target is its last element.
+// HandoffEntry is an action the orchestrator resolves itself because this
+// process has no local checkout of Repo. Args is the argv after its program name
+// (`wt` for a worktree switch, `og` for an `og focus` request), minus any wt -C
+// <dir>; Target is its last element.
 type HandoffEntry struct {
 	Repo   string   `json:"repo"`
 	Kind   string   `json:"kind"`
