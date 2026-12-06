@@ -2836,7 +2836,7 @@ func TestAssignReviewersOnSectionedBoardKeepsSections(t *testing.T) {
 		_, isFlat := msg.(prsFetchedMsg)
 		if isFlat {
 			t.Fatal("assignReviewersCmd on sections board must return sectionsFetchedMsg, " +
-			       "not prsFetchedMsg — the board loses its section headers")
+				"not prsFetchedMsg — the board loses its section headers")
 		}
 		t.Fatalf("expected sectionsFetchedMsg, got %+v", msg)
 	}
@@ -2848,10 +2848,10 @@ func TestAssignReviewersOnSectionedBoardKeepsSections(t *testing.T) {
 	ps = m.section.(*PRSection)
 	if len(ps.catOrder) == 0 {
 		t.Fatal("processing the sections fetch result must preserve category headers " +
-		       "(catOrder) on the board")
+			"(catOrder) on the board")
 	}
 	if !ps.isGrouped() {
 		t.Fatal("after assign-reviewers + sections fetch the board must still be " +
-		       "grouped by categories")
+			"grouped by categories")
 	}
 }
