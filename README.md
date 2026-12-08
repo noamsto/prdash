@@ -49,12 +49,11 @@ go build -o prdash . && ./prdash
 | `p` | unfold all comments in the preview's timeline (PR only) |
 | `z` | maximize the preview; `alt+j` / `alt+k` scroll it |
 | `s` | cycle state (open · merged · closed · …) |
-| `F` | filter by author (PR only) |
 | `R` | assign reviewers (PR only) |
 | `D` | toggle drafts (PR only) |
 | `g` | group the default board by author instead of Review requested / Mine / Others (PR only) |
 | `e` | fold / unfold the focused repo group (default PR board); the current repo's group stays expanded |
-| `/` | fuzzy find · `space` select · `V` select cluster → category → all → none |
+| `/` | fuzzy find (type `@login` or `author:` to filter by author) · `space` select · `V` select cluster → category → all → none |
 | `ctrl+r` · `F5` | refresh the whole board and drop held rows |
 | `r` on a repo group header | refresh only that repo's rows with a fresh read (default PR board with several repos; otherwise the whole board) |
 | `a` | actions menu · `?` legend · `q` quit · `ctrl+c` quits from anywhere, prompts and overlays included |
