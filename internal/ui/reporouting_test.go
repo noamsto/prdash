@@ -205,7 +205,7 @@ func TestRowRepoRoutesEverySource(t *testing.T) {
 			t.Run("copy and vars", func(t *testing.T) {
 				m, _ := routingModel(t, row)
 				if got := m.copyPayload("copy-url"); got != row.url() {
-					t.Errorf("Y payload = %q, want %q", got, row.url())
+					t.Errorf("copy-url payload = %q, want %q", got, row.url())
 				}
 				v, ok := m.cursorVars()
 				if !ok {

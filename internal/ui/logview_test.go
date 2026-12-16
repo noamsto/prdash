@@ -425,7 +425,7 @@ func TestExternalCheckEnterOpensBrowser(t *testing.T) {
 }
 
 // TestExternalCheckTargetURLOpens covers the real StatusContext shape: the URL
-// arrives as targetUrl (not detailsUrl), so enter/o/Y must still find it.
+// arrives as targetUrl (not detailsUrl), so enter/o/y must still find it.
 func TestExternalCheckTargetURLOpens(t *testing.T) {
 	m := logViewModel(t)
 	m.setPRs([]gh.PR{{Number: 7, StatusCheckRollup: []gh.Check{

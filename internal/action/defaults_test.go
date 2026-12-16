@@ -69,6 +69,12 @@ func TestIssueActionsHaveCopy(t *testing.T) {
 			t.Errorf("issue actions missing copy key %q", k)
 		}
 	}
+	if got := a["y"].Command.Builtin; got != "copy-url" {
+		t.Fatalf("DefaultIssueActions[y] = %q, want copy-url", got)
+	}
+	if got := a["Y"].Command.Builtin; got != "copy-number" {
+		t.Fatalf("DefaultIssueActions[Y] = %q, want copy-number", got)
+	}
 }
 
 func TestDefaultsHaveUpdateAndReady(t *testing.T) {
@@ -118,6 +124,9 @@ func TestDefaultRunActionsKeySet(t *testing.T) {
 		if a.Scope != "single" {
 			t.Errorf("run action %q scope = %q, want single", k, a.Scope)
 		}
+	}
+	if b := got["y"].Command.Builtin; b != "copy-url" {
+		t.Fatalf("DefaultRunActions[y] builtin = %q, want copy-url", b)
 	}
 }
 
