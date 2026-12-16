@@ -1153,7 +1153,7 @@ func TestHeldRowsKeepReadOnlyActions(t *testing.T) {
 	m.cursor = shownIndex(m, 29)
 
 	t.Run("copy-number", func(t *testing.T) {
-		cmd := m.runAction(action.DefaultPRActions()["y"])
+		cmd := m.runAction(action.DefaultPRActions()["Y"])
 		if cmd == nil {
 			t.Error("copy-number on a held row returned no cmd")
 		}

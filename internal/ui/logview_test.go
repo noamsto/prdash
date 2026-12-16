@@ -390,9 +390,9 @@ func TestCheckTabOpenSetsStatus(t *testing.T) {
 
 func TestCheckTabCopyURL(t *testing.T) {
 	m := logViewModel(t)
-	u, _ := m.updateExpanded(tea.KeyPressMsg{Code: 'Y', Text: "Y"})
+	u, _ := m.updateExpanded(tea.KeyPressMsg{Code: 'y', Text: "y"})
 	if u.(Model).actionStatus == nil {
-		t.Fatal("Y on the Checks tab should copy the check URL")
+		t.Fatal("y on the Checks tab should copy the check URL")
 	}
 }
 

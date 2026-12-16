@@ -272,7 +272,7 @@ func (m Model) updateExpanded(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if m.expandedTab == tabChecks {
 			return m.openHoveredCheck()
 		}
-	case "Y": // Checks tab: copy the hovered check's URL
+	case "y": // Checks tab: copy the hovered check's URL
 		if m.expandedTab == tabChecks {
 			return m.copyHoveredCheckURL()
 		}
@@ -464,7 +464,7 @@ func (m Model) renderExpandedRail(pr gh.PR, d gh.PRDetail, l ExpandedLayout) str
 // expandedFooter is the bottom hint line: the Checks tab swaps in the rerun keys.
 func (m Model) expandedFooter() string {
 	if m.expandedTab == tabChecks {
-		return "  ↵ logs · o open · Y url · r rerun · R all · j/k move · esc back"
+		return "  ↵ logs · o open · y url · r rerun · R all · j/k move · esc back"
 	}
 	return "  j/k scroll · h/l tabs · J/K PR · ↵ worktree · esc back"
 }
@@ -474,7 +474,7 @@ func (m Model) expandedFooter() string {
 func (m Model) expandedLegendGroups() []legendGroup {
 	if m.expandedTab == tabChecks {
 		return []legendGroup{{"", []keyHint{
-			{"↵", "logs", nil}, {"o", "open", nil}, {"Y", "url", nil}, {"r", "rerun", nil}, {"R", "all", nil},
+			{"↵", "logs", nil}, {"o", "open", nil}, {"y", "url", nil}, {"r", "rerun", nil}, {"R", "all", nil},
 			{"j/k", "move", nil}, {"esc", "back", nil},
 		}}}
 	}

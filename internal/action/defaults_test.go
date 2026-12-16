@@ -37,11 +37,11 @@ func TestDefaultsHaveBulkW(t *testing.T) {
 
 func TestCopyActionsRebound(t *testing.T) {
 	a := DefaultPRActions()
-	if a["y"].Command.Builtin != "copy-number" {
-		t.Fatalf(`y builtin = %q, want "copy-number"`, a["y"].Command.Builtin)
+	if a["y"].Command.Builtin != "copy-url" {
+		t.Fatalf(`y builtin = %q, want "copy-url"`, a["y"].Command.Builtin)
 	}
-	if a["Y"].Command.Builtin != "copy-url" {
-		t.Fatalf(`Y builtin = %q, want "copy-url"`, a["Y"].Command.Builtin)
+	if a["Y"].Command.Builtin != "copy-number" {
+		t.Fatalf(`Y builtin = %q, want "copy-number"`, a["Y"].Command.Builtin)
 	}
 	if a["b"].Command.Builtin != "copy-branch" {
 		t.Fatalf(`b builtin = %q, want "copy-branch"`, a["b"].Command.Builtin)
@@ -101,7 +101,7 @@ func TestApproveActionStillRefreshes(t *testing.T) {
 }
 
 func TestDefaultRunActionsKeySet(t *testing.T) {
-	want := []string{"enter", "r", "o", "Y", "b"}
+	want := []string{"enter", "r", "o", "y", "b"}
 	got := DefaultRunActions()
 	if len(got) != len(want) {
 		t.Fatalf("run actions = %d keys, want %d: %v", len(got), len(want), got)
