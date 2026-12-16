@@ -390,9 +390,9 @@ func TestCheckTabOpenSetsStatus(t *testing.T) {
 
 func TestCheckTabCopyURL(t *testing.T) {
 	m := logViewModel(t)
-	u, _ := m.updateExpanded(tea.KeyPressMsg{Code: 'Y', Text: "Y"})
+	u, _ := m.updateExpanded(tea.KeyPressMsg{Code: 'y', Text: "y"})
 	if u.(Model).actionStatus == nil {
-		t.Fatal("Y on the Checks tab should copy the check URL")
+		t.Fatal("y on the Checks tab should copy the check URL")
 	}
 }
 
@@ -425,7 +425,7 @@ func TestExternalCheckEnterOpensBrowser(t *testing.T) {
 }
 
 // TestExternalCheckTargetURLOpens covers the real StatusContext shape: the URL
-// arrives as targetUrl (not detailsUrl), so enter/o/Y must still find it.
+// arrives as targetUrl (not detailsUrl), so enter/o/y must still find it.
 func TestExternalCheckTargetURLOpens(t *testing.T) {
 	m := logViewModel(t)
 	m.setPRs([]gh.PR{{Number: 7, StatusCheckRollup: []gh.Check{

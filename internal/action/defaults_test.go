@@ -37,11 +37,11 @@ func TestDefaultsHaveBulkW(t *testing.T) {
 
 func TestCopyActionsRebound(t *testing.T) {
 	a := DefaultPRActions()
-	if a["y"].Command.Builtin != "copy-number" {
-		t.Fatalf(`y builtin = %q, want "copy-number"`, a["y"].Command.Builtin)
+	if a["y"].Command.Builtin != "copy-url" {
+		t.Fatalf(`y builtin = %q, want "copy-url"`, a["y"].Command.Builtin)
 	}
-	if a["Y"].Command.Builtin != "copy-url" {
-		t.Fatalf(`Y builtin = %q, want "copy-url"`, a["Y"].Command.Builtin)
+	if a["Y"].Command.Builtin != "copy-number" {
+		t.Fatalf(`Y builtin = %q, want "copy-number"`, a["Y"].Command.Builtin)
 	}
 	if a["b"].Command.Builtin != "copy-branch" {
 		t.Fatalf(`b builtin = %q, want "copy-branch"`, a["b"].Command.Builtin)
@@ -68,6 +68,12 @@ func TestIssueActionsHaveCopy(t *testing.T) {
 		if _, ok := a[k]; !ok {
 			t.Errorf("issue actions missing copy key %q", k)
 		}
+	}
+	if got := a["y"].Command.Builtin; got != "copy-url" {
+		t.Fatalf("DefaultIssueActions[y] = %q, want copy-url", got)
+	}
+	if got := a["Y"].Command.Builtin; got != "copy-number" {
+		t.Fatalf("DefaultIssueActions[Y] = %q, want copy-number", got)
 	}
 }
 
@@ -101,7 +107,7 @@ func TestApproveActionStillRefreshes(t *testing.T) {
 }
 
 func TestDefaultRunActionsKeySet(t *testing.T) {
-	want := []string{"enter", "r", "o", "Y", "b"}
+	want := []string{"enter", "r", "o", "y", "b"}
 	got := DefaultRunActions()
 	if len(got) != len(want) {
 		t.Fatalf("run actions = %d keys, want %d: %v", len(got), len(want), got)
@@ -118,6 +124,9 @@ func TestDefaultRunActionsKeySet(t *testing.T) {
 		if a.Scope != "single" {
 			t.Errorf("run action %q scope = %q, want single", k, a.Scope)
 		}
+	}
+	if b := got["y"].Command.Builtin; b != "copy-url" {
+		t.Fatalf("DefaultRunActions[y] builtin = %q, want copy-url", b)
 	}
 }
 

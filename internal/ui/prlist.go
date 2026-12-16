@@ -4839,7 +4839,7 @@ func (m Model) keyPanes() []legendGroup {
 			{"navigation", []keyHint{{"↑↓/jk", "move", nil}, {"←→/hl", "job", nil}, {"⇥", "PRs/Issues/Runs", nil}}},
 			{"filters", []keyHint{{"/", "filter (branch:, workflow:, event:, @actor, text)", nil}, {"s", "state", nil}}},
 			{"view", []keyHint{{"z", "maximize", nil}, {"alt+j/k", "scroll", nil}}},
-			{"actions", []keyHint{{"↵", "logs", nil}, {"r", "rerun failed", nil}, {"o", "open", nil}, {"Y", "url", nil}, {"b", "branch", nil}}},
+			{"actions", []keyHint{{"↵", "logs", nil}, {"r", "rerun failed", nil}, {"o", "open", nil}, {"y", "url", nil}, {"b", "branch", nil}}},
 			palette,
 		}
 	}
@@ -4882,7 +4882,7 @@ func (m Model) keyPanes() []legendGroup {
 	groups = append(groups, legendGroup{"view", view})
 
 	actions := []keyHint{
-		{"↵", "worktree", nil}, {"W", "bulk", nil}, {"y", "#", nil}, {"Y", "url", nil}, {"b", "branch", nil}, {"o", "open", nil},
+		{"↵", "worktree", nil}, {"W", "bulk", nil}, {"y", "url", nil}, {"Y", "#", nil}, {"b", "branch", nil}, {"o", "open", nil},
 	}
 	if m.mode == "pr" {
 		actions = append(actions, keyHint{"O", "issue", nil}, keyHint{"m", "merge", nil}, keyHint{"S", "stack merge", nil}, keyHint{"r", "rerun", nil},

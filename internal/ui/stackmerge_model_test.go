@@ -383,7 +383,7 @@ func TestStackMergeLoadDroppedAfterLaterKey(t *testing.T) {
 	}{
 		{"j", "Stack merge cancelled — press S again"},
 		// y on the board is copy, whose badge must not be stolen by the hint.
-		{"y", "Copied PR number"},
+		{"y", "Copied URL"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.key, func(t *testing.T) {
